@@ -1404,7 +1404,7 @@ def render_stats_screen():
     st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
     # Экспорт
     st.subheader("📥 Экспорт данных")
-    if st.button("📊 Скачать отчёт (CSV)", use_container_width=True):
+        if st.button("📊 Сформировать отчёт", use_container_width=True):
         conn = get_db()
         cursor = conn.cursor()
         cursor.execute("""
@@ -1420,18 +1420,37 @@ def render_stats_screen():
         """)
         rows = cursor.fetchall()
         conn.close()
-        output = io.StringIO()
-        writer = csv.writer(output)
-        writer.writerow(["Проект", "Папка", "Документ", "Статус", "Теги", "Описание",
-                        "Автор", "Создан", "Версия", "Обновлён"])
+
+        # Преобразуем sqlite3.Row в обычные словари для pandas
+        data = []
         for row in rows:
-            writer.writerow([row[i] for i in range(len(row))])
+            data.append({
+                "Проект": row['project'],
+                "Папка": row['folder'] or "—",
+                "Документ": row['document'],
+                "Статус": row['status'],
+                "Теги": row['tags'] or "",
+                "Описание": row['description'] or "",
+                "Автор": row['created_by'],
+                "Создан": format_date(row['created_at']),
+                "Версия": row['latest_version'],
+                "Обновлён": format_date(row['last_updated']),
+            })
+
+        df = pd.DataFrame(data)
+
+        # Записываем xlsx в буфер
+        output = io.BytesIO()
+        with pd.ExcelWriter(output, engine="openpyxl") as writer:
+            df.to_excel(writer, index=False, sheet_name="Документы")
+        excel_bytes = output.getvalue()
+
         st.download_button(
-            label="⬇️ Скачать CSV",
-            data=output.getvalue().encode('utf-8-sig'),
-            file_name=f"docmanager_report_{datetime.now().strftime('%Y%m%d')}.csv",
-            mime="text/csv",
-            use_container_width=True
+            label="⬇️ Скачать Excel-отчёт",
+            data=excel_bytes,
+            file_name=f"docmanager_report_{datetime.now().strftime('%Y%m%d')}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
         )
     # Активность
     st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
