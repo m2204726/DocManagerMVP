@@ -398,48 +398,77 @@ def inject_global_styles():
     }
 
     /* ===== SIDEBAR (тёмный всегда) ===== */
-    section[data-testid="stSidebar"] {
-        background: linear-gradient(180deg, #1e293b 0%, #334155 100%) !important;
-    }
-    section[data-testid="stSidebar"] .stMarkdown { color: #f1f5f9 !important; }
-    section[data-testid="stSidebar"] h1,
-    section[data-testid="stSidebar"] h2,
-    section[data-testid="stSidebar"] h3 { color: #f1f5f9 !important; }
+section[data-testid="stSidebar"],
+div[data-testid="stSidebar"] {
+    background: linear-gradient(180deg, #1e293b 0%, #334155 100%) !important;
+}
 
-    div[data-testid="stSidebar"] button[kind="secondary"] {
-        background: transparent !important;
-        border: none !important;
-        color: #cbd5e1 !important;
-        text-align: left !important;
-        padding: 8px 12px !important;
-        min-height: auto !important;
-        line-height: 1.4 !important;
-        font-size: 14px !important;
-        font-weight: 400 !important;
-        border-radius: 8px !important;
-        transition: all 0.15s !important;
-    }
-    div[data-testid="stSidebar"] button[kind="secondary"]:hover {
-        background-color: rgba(255,255,255,0.1) !important;
-        color: #ffffff !important;
-    }
-    div[data-testid="stSidebar"] button[kind="primary"] {
-        background-color: rgba(102, 126, 234, 0.25) !important;
-        border: none !important;
-        border-left: 3px solid #667eea !important;
-        color: #a5b4fc !important;
-        text-align: left !important;
-        padding: 8px 12px !important;
-        min-height: auto !important;
-        line-height: 1.4 !important;
-        font-size: 14px !important;
-        font-weight: 600 !important;
-        border-radius: 8px !important;
-    }
-    div[data-testid="stSidebar"] button[kind="primary"]:hover {
-        background-color: rgba(102, 126, 234, 0.35) !important;
-    }
-    div[data-testid="stSidebar"] .stColumns > div { padding: 0 !important; }
+/* Текст и заголовки — бьём НАПРЯМУЮ по элементам, иначе глобальные p/h3 их перебивают */
+section[data-testid="stSidebar"] h1,
+section[data-testid="stSidebar"] h2,
+section[data-testid="stSidebar"] h3,
+section[data-testid="stSidebar"] h4,
+section[data-testid="stSidebar"] h5,
+section[data-testid="stSidebar"] p,
+section[data-testid="stSidebar"] span,
+section[data-testid="stSidebar"] label,
+section[data-testid="stSidebar"] strong,
+section[data-testid="stSidebar"] em,
+section[data-testid="stSidebar"] .stMarkdown {
+    color: #f1f5f9 !important;
+}
+
+/* Разделители --- */
+section[data-testid="stSidebar"] hr {
+    border: none !important;
+    border-top: 1px solid rgba(255,255,255,0.12) !important;
+}
+
+/* Кнопки навигации в sidebar — дублируем section/div на случай смены DOM */
+section[data-testid="stSidebar"] button[kind="secondary"],
+div[data-testid="stSidebar"] button[kind="secondary"] {
+    background: transparent !important;
+    border: none !important;
+    color: #cbd5e1 !important;
+    text-align: left !important;
+    padding: 8px 12px !important;
+    min-height: auto !important;
+    line-height: 1.4 !important;
+    font-size: 14px !important;
+    font-weight: 400 !important;
+    border-radius: 8px !important;
+    transition: all 0.15s !important;
+}
+section[data-testid="stSidebar"] button[kind="secondary"]:hover,
+div[data-testid="stSidebar"] button[kind="secondary"]:hover {
+    background-color: rgba(255,255,255,0.1) !important;
+    color: #ffffff !important;
+}
+
+section[data-testid="stSidebar"] button[kind="primary"],
+div[data-testid="stSidebar"] button[kind="primary"] {
+    background-color: rgba(102, 126, 234, 0.25) !important;
+    border: none !important;
+    border-left: 3px solid #667eea !important;
+    color: #a5b4fc !important;
+    text-align: left !important;
+    padding: 8px 12px !important;
+    min-height: auto !important;
+    line-height: 1.4 !important;
+    font-size: 14px !important;
+    font-weight: 600 !important;
+    border-radius: 8px !important;
+}
+section[data-testid="stSidebar"] button[kind="primary"]:hover,
+div[data-testid="stSidebar"] button[kind="primary"]:hover {
+    background-color: rgba(102, 126, 234, 0.35) !important;
+}
+
+/* Отступы в columns sidebar */
+section[data-testid="stSidebar"] .stColumns > div,
+div[data-testid="stSidebar"] .stColumns > div {
+    padding: 0 !important;
+}
 
     /* ===== EXPANDER ===== */
     .streamlit-expanderHeader {
@@ -459,33 +488,6 @@ def inject_global_styles():
         border-top: none !important;
         border-radius: 0 0 8px 8px !important;
         padding: 16px !important;
-    }
-
-    /* ===== КНОПКИ ===== */
-    button[kind="primary"] {
-        background-color: #667eea !important;
-        color: white !important;
-        border: none !important;
-        border-radius: 8px !important;
-        padding: 8px 16px !important;
-        font-weight: 500 !important;
-        transition: all 0.2s !important;
-    }
-    button[kind="primary"]:hover {
-        background-color: #5568d3 !important;
-        transform: translateY(-1px) !important;
-    }
-    button[kind="secondary"] {
-        background: var(--bg-card) !important;
-        color: var(--text-primary) !important;
-        border: 1px solid var(--border-color) !important;
-        border-radius: 8px !important;
-        padding: 8px 16px !important;
-        transition: all 0.2s !important;
-    }
-    button[kind="secondary"]:hover {
-        background: var(--bg-card-hover) !important;
-        border-color: var(--text-muted) !important;
     }
 
     /* ===== ПОЛЯ ВВОДА ===== */
