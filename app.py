@@ -1404,7 +1404,7 @@ def render_stats_screen():
     st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
     # Экспорт
     st.subheader("📥 Экспорт данных")
-        if st.button("📊 Сформировать отчёт", use_container_width=True):
+    if st.button("📊 Сформировать отчёт", use_container_width=True):
         conn = get_db()
         cursor = conn.cursor()
         cursor.execute("""
