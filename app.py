@@ -694,7 +694,12 @@ def render_document_card(doc, context_project_name, context_folder_name=None):
     doc_updated = get_val(doc, 'updated', 6)
     status_cfg = STATUS_CONFIG.get(doc_status, {"icon": "📄", "color": "#94a3b8"})
 
-    with st.expander(f"{get_file_icon(doc_name)} **{doc_name}** &nbsp; <span style='background:{status_cfg['color']}22; color:{status_cfg['color']}; padding:2px 8px; border-radius:10px; font-size:12px;'>{status_cfg['icon']} {doc_status}</span> &nbsp; _v{doc_version} · {format_date(doc_updated)}_", expanded=False):
+    with st.expander(
+        f"{get_file_icon(doc_name)} **{doc_name}** &nbsp;•&nbsp; "
+        f"{status_cfg['icon']} {doc_status} &nbsp;•&nbsp; "
+        f"_v{doc_version} · {format_date(doc_updated)}_",
+        expanded=False
+    ):
         # Метаданные
         meta_col1, meta_col2 = st.columns(2)
         with meta_col1:
