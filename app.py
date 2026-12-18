@@ -7,6 +7,7 @@ import streamlit as st
 from collections import defaultdict
 from datetime import datetime
 import uuid
+import bcrypt
 
 # ==========================================
 # КОНФИГУРАЦИЯ
@@ -67,7 +68,10 @@ def init_db():
             cursor.execute(migration)
         except sqlite3.OperationalError:
             pass
-    cursor.execute("INSERT OR IGNORE INTO users (username, password, role) VALUES ('admin', '1234', 'admin')")
+    cursor.execute("SELECT username FROM users WHERE username='admin'")
+    if not cursor.fetchone():
+        hashed_password = bcrypt.hashpw('1234'.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+        cursor.execute("INSERT INTO users (username, password, role) VALUES ('admin', ?, 'admin')", (hashed_password,))
     cursor.execute("SELECT id FROM projects WHERE name='Общий проект'")
     if not cursor.fetchone():
         cursor.execute("INSERT INTO projects (name, color, created_at) VALUES ('Общий проект', '#667eea', ?)",
@@ -104,6 +108,8 @@ if "show_upload_form" not in st.session_state:
     st.session_state.show_upload_form = False
 if "upload_form_context" not in st.session_state:
     st.session_state.upload_form_context = None
+if "role" not in st.session_state:
+    st.session_state.role = "viewer"
 
 # ==========================================
 # УТИЛИТЫ
@@ -289,8 +295,20 @@ def login():
         if st.button("Войти", use_container_width=True, type="primary"):
             conn = get_db()
             cursor = conn.cursor()
-            cursor.execute("SELECT * FROM users WHERE username=? AND password=?", (user, pwd))
+            cursor.execute("SELECT * FROM users WHERE username=?", (user,))
             result = cursor.fetchone()
+            if result:
+                stored_password = get_val(result, 'password', 2)
+                if bcrypt.checkpw(pwd.encode('utf-8'), stored_password.encode('utf-8')):
+                    # Успешный вход
+                    st.session_state.logged_in = True
+                    st.session_state.username = user
+                    st.session_state.role = get_val(result, 'role', 3)  # Добавь это
+                    st.rerun()
+                else:
+                    st.error("Неверный логин или пароль")
+            else:
+                st.error("Неверный логин или пароль")
             conn.close()
             if result:
                 st.session_state.logged_in = True
@@ -307,6 +325,7 @@ def login():
 def render_sidebar():
     st.sidebar.markdown("### 📁 DocManager")
     st.sidebar.markdown(f"Пользователь: {st.session_state.username}")
+    st.sidebar.markdown(f"Роль: {st.session_state.role}")
     st.sidebar.markdown("---")
     if st.sidebar.button("🏠  Главная", use_container_width=True):
         st.session_state.current_view = "main"
@@ -378,11 +397,91 @@ def render_sidebar():
         draw_tree(None)
     st.sidebar.markdown("---")
     st.sidebar.markdown("---")
+    if st.session_state.role == 'admin':
+        st.sidebar.markdown("---")
+        st.sidebar.markdown("##### ⚙️ Администрирование")
+        if st.sidebar.button("👥 Управление пользователями", use_container_width=True):
+            st.session_state.current_view = "users"
+            st.rerun()
     if st.sidebar.button("🚪  Выйти", use_container_width=True):
         for key in list(st.session_state.keys()):
             del st.session_state[key]
         st.session_state.logged_in = False
         st.rerun()
+
+# ==========================================
+# USERS SCREEN
+# ==========================================
+def render_users_screen():
+    if st.session_state.role != 'admin':
+        st.error("Доступ запрещен")
+        return
+    
+    st.markdown("## 👥 Управление пользователями")
+    
+    # Форма создания пользователя
+    with st.expander("➕ Создать нового пользователя", expanded=False):
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            new_username = st.text_input("Логин")
+        with col2:
+            new_password = st.text_input("Пароль", type="password")
+        with col3:
+            new_role = st.selectbox("Роль", ["viewer", "editor", "admin"])
+        
+        if st.button("Создать пользователя", type="primary"):
+            if new_username and new_password:
+                conn = get_db()
+                cursor = conn.cursor()
+                hashed = bcrypt.hashpw(new_password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+                try:
+                    cursor.execute("INSERT INTO users (username, password, role) VALUES (?, ?, ?)",
+                                 (new_username, hashed, new_role))
+                    conn.commit()
+                    st.success(f"Пользователь {new_username} создан!")
+                except sqlite3.IntegrityError:
+                    st.error("Пользователь с таким логином уже существует")
+                conn.close()
+                st.rerun()
+    
+    # Список пользователей
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, username, role FROM users ORDER BY username")
+    users = cursor.fetchall()
+    conn.close()
+    
+    for user in users:
+        user_id = get_val(user, 'id', 0)
+        username = get_val(user, 'username', 1)
+        role = get_val(user, 'role', 2)
+        
+        col1, col2, col3, col4 = st.columns([2, 1, 1, 1])
+        with col1:
+            st.markdown(f"**{username}**")
+        with col2:
+            st.markdown(f"_{role}_")
+        with col3:
+            if username != 'admin':  # Нельзя удалить главного админа
+                if st.button("🗑️ Удалить", key=f"del_user_{user_id}"):
+                    conn = get_db()
+                    cursor = conn.cursor()
+                    cursor.execute("DELETE FROM users WHERE id=?", (user_id,))
+                    conn.commit()
+                    conn.close()
+                    st.rerun()
+        with col4:
+            new_role = st.selectbox("Роль", ["viewer", "editor", "admin"], 
+                                   index=["viewer", "editor", "admin"].index(role),
+                                   key=f"role_{user_id}")
+            if new_role != role:
+                if st.button("💾 Сохранить", key=f"save_role_{user_id}"):
+                    conn = get_db()
+                    cursor = conn.cursor()
+                    cursor.execute("UPDATE users SET role=? WHERE id=?", (new_role, user_id))
+                    conn.commit()
+                    conn.close()
+                    st.rerun()
 
 # ==========================================
 # BREADCRUMBS
@@ -566,6 +665,7 @@ def render_document_card(doc, context_project_name, context_folder_name=None):
                             use_container_width=True
                         )
         st.markdown("---")
+        if st.session_state.role in ['admin', 'editor']:
         act_col1, act_col2, act_col3 = st.columns(3)
         with act_col1:
             new_status = st.selectbox(
@@ -617,6 +717,8 @@ def render_document_card(doc, context_project_name, context_folder_name=None):
                 conn.close()
                 st.success(f"Документ '{doc_name}' удалён!")
                 st.rerun()
+        else:
+            st.info("👁️ Только для просмотра")
 
 # ==========================================
 # ФОРМА ЗАГРУЗКИ
@@ -1308,6 +1410,8 @@ def main():
         render_folder_screen()
     elif st.session_state.current_view == "stats":
         render_stats_screen()
+    elif st.session_state.current_view == "users":
+    render_users_screen()
 
 if __name__ == "__main__":
     if not st.session_state.logged_in:
