@@ -1,6 +1,6 @@
 import os
 import sqlite3
-import bcrypt  # ВАЖНО: Добавлен импорт для хеширования паролей
+import bcrypt
 import csv
 import io
 import pandas as pd
@@ -41,6 +41,10 @@ def get_db():
 def init_db():
     """Инициализация БД. НЕ закрывает соединение, так как оно закэшировано"""
     conn = get_db()
+    if conn is None:
+        st.error("Не удалось получить подключение к базе данных.")
+        st.stop()
+        
     cursor = conn.cursor()
     try:
         # 1. Создание основных таблиц
@@ -99,6 +103,7 @@ def init_db():
         conn.commit()
     except Exception as e:
         st.error(f"Критическая ошибка инициализации БД: {e}")
+    
     # ВАЖНО: Мы НЕ делаем conn.close() здесь, потому что get_db() использует @st.cache_resource
 
 # Инициализация при старте
