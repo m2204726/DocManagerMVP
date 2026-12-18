@@ -27,71 +27,82 @@ STATUS_CONFIG = {
 # ==========================================
 DB_URL = os.getenv("DATABASE_URL")
 
+@st.cache_resource
 def get_db():
-    """Безопасное получение подключения к БД с корректной областью видимости"""
+    """Кэшированное подключение к БД"""
     if DB_URL and str(DB_URL).startswith("postgres"):
         import psycopg2
         return psycopg2.connect(DB_URL)
     else:
-        # Для локальной разработки и Streamlit Cloud
         conn = sqlite3.connect("local_db.sqlite", check_same_thread=False)
         conn.row_factory = sqlite3.Row
         return conn
 
 def init_db():
-    """Инициализация структуры базы данных с надежными миграциями"""
+    """Инициализация БД с надежными миграциями через PRAGMA"""
     conn = get_db()
     cursor = conn.cursor()
-    
-    # 1. Создание основных таблиц
-    cursor.execute('''CREATE TABLE IF NOT EXISTS users
-        (id INTEGER PRIMARY KEY, username TEXT UNIQUE, password TEXT, role TEXT)''')
-    cursor.execute('''CREATE TABLE IF NOT EXISTS projects
-        (id INTEGER PRIMARY KEY, name TEXT UNIQUE, color TEXT DEFAULT '#667eea', created_at TEXT)''')
-    cursor.execute('''CREATE TABLE IF NOT EXISTS folders
-        (id INTEGER PRIMARY KEY, project_id INTEGER, parent_folder_id INTEGER,
-        name TEXT, created_at TEXT, created_by TEXT)''')
-    cursor.execute('''CREATE TABLE IF NOT EXISTS documents
-        (id INTEGER PRIMARY KEY, project_id INTEGER, folder_id INTEGER,
-        name TEXT, tags TEXT, description TEXT, status TEXT DEFAULT 'Черновик',
-        created_by TEXT, created_at TEXT)''')
-    cursor.execute('''CREATE TABLE IF NOT EXISTS versions
-        (id INTEGER PRIMARY KEY, document_id INTEGER, version_num INTEGER,
-        file_path TEXT, uploaded_by TEXT, uploaded_at TEXT)''')
-    cursor.execute('''CREATE TABLE IF NOT EXISTS activity_log
-        (id INTEGER PRIMARY KEY, user TEXT, action TEXT,
-        document_name TEXT, project_name TEXT, folder_name TEXT, timestamp TEXT)''')
-    
-    # 2. Надежные миграции с проверкой через PRAGMA
-    def ensure_column(table_name, column_name, column_type):
-        """Добавляет колонку, только если её действительно нет"""
-        cursor.execute(f"PRAGMA table_info({table_name})")
-        columns = [row[1] for row in cursor.fetchall()]
-        if column_name not in columns:
-            cursor.execute(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_type}")
-    
-    # Миграции для projects
-    ensure_column("projects", "color", "TEXT DEFAULT '#667eea'")
-    ensure_column("projects", "created_at", "TEXT")
-    
-    # Миграции для documents
-    ensure_column("documents", "folder_id", "INTEGER")
-    ensure_column("documents", "description", "TEXT")
-    ensure_column("documents", "status", "TEXT DEFAULT 'Черновик'")
-    
-    # Миграции для activity_log (КРИТИЧНО)
-    ensure_column("activity_log", "project_name", "TEXT")
-    ensure_column("activity_log", "folder_name", "TEXT")
-    
-    # 3. Создание админа и проекта по умолчанию
-    cursor.execute("INSERT OR IGNORE INTO users (username, password, role) VALUES ('admin', '1234', 'admin')")
-    cursor.execute("SELECT id FROM projects WHERE name='Общий проект'")
-    if not cursor.fetchone():
-        cursor.execute("INSERT INTO projects (name, color, created_at) VALUES ('Общий проект', '#667eea', ?)",
-                      (datetime.now().isoformat(),))
-    
-    conn.commit()
-    conn.close()
+    try:
+        # 1. Создание основных таблиц
+        cursor.execute('''CREATE TABLE IF NOT EXISTS users
+            (id INTEGER PRIMARY KEY, username TEXT UNIQUE, password TEXT, role TEXT)''')
+        cursor.execute('''CREATE TABLE IF NOT EXISTS projects
+            (id INTEGER PRIMARY KEY, name TEXT UNIQUE, color TEXT DEFAULT '#667eea', created_at TEXT)''')
+        cursor.execute('''CREATE TABLE IF NOT EXISTS folders
+            (id INTEGER PRIMARY KEY, project_id INTEGER, parent_folder_id INTEGER,
+            name TEXT, created_at TEXT, created_by TEXT)''')
+        cursor.execute('''CREATE TABLE IF NOT EXISTS documents
+            (id INTEGER PRIMARY KEY, project_id INTEGER, folder_id INTEGER,
+            name TEXT, tags TEXT, description TEXT, status TEXT DEFAULT 'Черновик',
+            created_by TEXT, created_at TEXT)''')
+        cursor.execute('''CREATE TABLE IF NOT EXISTS versions
+            (id INTEGER PRIMARY KEY, document_id INTEGER, version_num INTEGER,
+            file_path TEXT, uploaded_by TEXT, uploaded_at TEXT)''')
+        cursor.execute('''CREATE TABLE IF NOT EXISTS activity_log
+            (id INTEGER PRIMARY KEY, user TEXT, action TEXT,
+            document_name TEXT, project_name TEXT, folder_name TEXT, timestamp TEXT)''')
+        
+        # 2. Надежные миграции через PRAGMA
+        def ensure_column(table_name, column_name, column_type):
+            cursor.execute(f"PRAGMA table_info({table_name})")
+            columns = [row[1] for row in cursor.fetchall()]
+            if column_name not in columns:
+                cursor.execute(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_type}")
+        
+        ensure_column("projects", "color", "TEXT DEFAULT '#667eea'")
+        ensure_column("projects", "created_at", "TEXT")
+        ensure_column("documents", "folder_id", "INTEGER")
+        ensure_column("documents", "description", "TEXT")
+        ensure_column("documents", "status", "TEXT DEFAULT 'Черновик'")
+        ensure_column("activity_log", "project_name", "TEXT")
+        ensure_column("activity_log", "folder_name", "TEXT")
+        
+        # 3. Создание или обновление админа с bcrypt
+        cursor.execute("SELECT id, password FROM users WHERE username='admin'")
+        admin_user = cursor.fetchone()
+        
+        if not admin_user:
+            hashed_password = bcrypt.hashpw('1234'.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+            cursor.execute("INSERT INTO users (username, password, role) VALUES ('admin', ?, 'admin')", (hashed_password,))
+        else:
+            admin_id = admin_user[0]
+            stored_pwd = admin_user[1]
+            # Если пароль в открытом виде - хешируем его
+            if stored_pwd and not str(stored_pwd).startswith('$2b$'):
+                hashed_password = bcrypt.hashpw(str(stored_pwd).encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+                cursor.execute("UPDATE users SET password=? WHERE id=?", (hashed_password, admin_id))
+        
+        # 4. Проект по умолчанию
+        cursor.execute("SELECT id FROM projects WHERE name='Общий проект'")
+        if not cursor.fetchone():
+            cursor.execute("INSERT INTO projects (name, color, created_at) VALUES ('Общий проект', '#667eea', ?)",
+                          (datetime.now().isoformat(),))
+        
+        conn.commit()
+    except Exception as e:
+        st.error(f"Критическая ошибка инициализации БД: {e}")
+    finally:
+        conn.close()
 
 # Инициализируем БД и создаем директорию для загрузок
 init_db()
@@ -130,7 +141,7 @@ if "role" not in st.session_state:
 # УТИЛИТЫ
 # ==========================================
 def log_activity(action, document_name=None, project_name=None, folder_name=None):
-    """Безопасное логирование активности с защитой от ошибок схемы БД"""
+    """Безопасное логирование с защитой от ошибок схемы БД"""
     try:
         conn = get_db()
         cursor = conn.cursor()
@@ -139,10 +150,8 @@ def log_activity(action, document_name=None, project_name=None, folder_name=None
             (st.session_state.username, action, document_name, project_name, folder_name, datetime.now().isoformat()))
         conn.commit()
         conn.close()
-    except sqlite3.OperationalError as e:
-        # Если схема БД несовместима, логируем ошибку, но не ломаем приложение
-        print(f"Ошибка логирования активности: {e}")
-        # Пытаемся записать в упрощенном формате (без project_name и folder_name)
+    except sqlite3.OperationalError:
+        # Если схема несовместима - пробуем упрощенный формат
         try:
             conn = get_db()
             cursor = conn.cursor()
@@ -152,8 +161,7 @@ def log_activity(action, document_name=None, project_name=None, folder_name=None
             conn.commit()
             conn.close()
         except:
-            # Если даже это не работает, просто игнорируем ошибку логирования
-            pass
+            pass  # Игнорируем ошибки логирования
             
 def get_folder_depth(folder_id):
     if folder_id is None:
@@ -263,7 +271,7 @@ def get_all_tags(project_id, folder_id=None):
 
 @st.cache_data(ttl=30, show_spinner=False)
 def get_all_projects():
-    """Безопасное получение списка проектов, соответствующее текущей схеме БД"""
+    """Кэшированное получение списка проектов"""
     conn = get_db()
     cursor = conn.cursor()
     try:
@@ -280,17 +288,14 @@ def get_all_projects():
             ORDER BY last_update DESC
         """)
         rows = cursor.fetchall()
-        
-        # ВАЖНО: Преобразуем sqlite3.Row в обычные словари, 
-        # иначе Streamlit не сможет сериализовать (закешировать) результат
-        serializable_result = []
+        # Преобразуем sqlite3.Row в словари для корректной сериализации
+        result = []
         for row in rows:
-            if hasattr(row, 'keys'):  # Это объект sqlite3.Row
-                serializable_result.append(dict(row))
+            if hasattr(row, 'keys'):
+                result.append(dict(row))
             else:
-                serializable_result.append(row) # Это обычный tuple (на случай psycopg2)
-        
-        return serializable_result
+                result.append(row)
+        return result
     except sqlite3.OperationalError as e:
         st.error(f"Ошибка запроса проектов: {e}")
         return []
@@ -373,26 +378,20 @@ def login():
             cursor.execute("SELECT id, username, password, role FROM users WHERE username=?", (user,))
             result = cursor.fetchone()
             conn.close()
-            
+
             if result:
-                # Безопасное извлечение по индексам: 0=id, 1=username, 2=password, 3=role
                 stored_password = result[2]
                 user_role = result[3] if len(result) > 3 else 'viewer'
-                
                 try:
-                    import bcrypt
-                    # Проверяем пароль, предварительно преобразовав его в строку
                     if stored_password and bcrypt.checkpw(pwd.encode('utf-8'), str(stored_password).encode('utf-8')):
                         st.session_state.logged_in = True
                         st.session_state.username = user
-                        st.session_state.role = user_role # Сохраняем роль в сессию
+                        st.session_state.role = user_role
                         st.rerun()
                     else:
                         st.error("Неверный логин или пароль")
                 except (ValueError, AttributeError) as e:
-                    # Защита от падения, если хеш в БД поврежден
-                    st.error("Ошибка аутентификации базы данных. Обратитесь к администратору.")
-                    print(f"Auth error: {e}")
+                    st.error("Ошибка аутентификации. Обратитесь к администратору.")
             else:
                 st.error("Неверный логин или пароль")
                 
