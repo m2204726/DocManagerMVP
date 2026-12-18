@@ -8,6 +8,7 @@ import streamlit as st
 from collections import defaultdict
 from datetime import datetime
 import uuid
+from contextlib import contextmanager
 
 # ==========================================
 # КОНФИГУРАЦИЯ
@@ -23,86 +24,92 @@ STATUS_CONFIG = {
 }
 
 # ==========================================
-# БАЗА ДАННЫХ (ИСПРАВЛЕННАЯ И СТАБИЛЬНАЯ ВЕРСИЯ)
+# БАЗА ДАННЫХ (НАДЕЖНЫЙ КОНТЕКСТНЫЙ МЕНЕДЖЕР)
 # ==========================================
 DB_URL = os.getenv("DATABASE_URL")
 
-@st.cache_resource
+@contextmanager
 def get_db():
-    """Единственная правильная точка получения подключения к БД с кэшированием"""
+    """Создает новое подключение к БД и гарантированно закрывает его после использования.
+    Это предотвращает ошибки 'closed database' и проблемы с потоками в Streamlit Cloud."""
     if DB_URL and str(DB_URL).startswith("postgres"):
         import psycopg2
-        return psycopg2.connect(DB_URL)
+        conn = psycopg2.connect(DB_URL)
+        try:
+            yield conn
+        finally:
+            conn.close()
     else:
-        conn = sqlite3.connect("local_db.sqlite", check_same_thread=False)
+        # Используем абсолютный путь для гарантии прав на запись в Streamlit Cloud
+        db_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "local_db.sqlite")
+        conn = sqlite3.connect(db_path)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            yield conn
+        finally:
+            conn.close()
 
 def init_db():
-    """Инициализация БД. НЕ закрывает соединение, так как оно закэшировано"""
-    conn = get_db()
-    if conn is None:
-        st.error("Не удалось получить подключение к базе данных.")
-        st.stop()
-        
-    cursor = conn.cursor()
-    try:
-        # 1. Создание основных таблиц
-        cursor.execute('''CREATE TABLE IF NOT EXISTS users
-            (id INTEGER PRIMARY KEY, username TEXT UNIQUE, password TEXT, role TEXT)''')
-        cursor.execute('''CREATE TABLE IF NOT EXISTS projects
-            (id INTEGER PRIMARY KEY, name TEXT UNIQUE, color TEXT DEFAULT '#667eea', created_at TEXT)''')
-        cursor.execute('''CREATE TABLE IF NOT EXISTS folders
-            (id INTEGER PRIMARY KEY, project_id INTEGER, parent_folder_id INTEGER,
-            name TEXT, created_at TEXT, created_by TEXT)''')
-        cursor.execute('''CREATE TABLE IF NOT EXISTS documents
-            (id INTEGER PRIMARY KEY, project_id INTEGER, folder_id INTEGER,
-            name TEXT, tags TEXT, description TEXT, status TEXT DEFAULT 'Черновик',
-            created_by TEXT, created_at TEXT)''')
-        cursor.execute('''CREATE TABLE IF NOT EXISTS versions
-            (id INTEGER PRIMARY KEY, document_id INTEGER, version_num INTEGER,
-            file_path TEXT, uploaded_by TEXT, uploaded_at TEXT)''')
-        cursor.execute('''CREATE TABLE IF NOT EXISTS activity_log
-            (id INTEGER PRIMARY KEY, user TEXT, action TEXT,
-            document_name TEXT, project_name TEXT, folder_name TEXT, timestamp TEXT)''')
-        
-        # 2. Надежные миграции через PRAGMA (гарантированно работает)
-        def ensure_column(table_name, column_name, column_type):
-            cursor.execute(f"PRAGMA table_info({table_name})")
-            columns = [row[1] for row in cursor.fetchall()]
-            if column_name not in columns:
-                cursor.execute(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_type}")
-        
-        ensure_column("projects", "color", "TEXT DEFAULT '#667eea'")
-        ensure_column("projects", "created_at", "TEXT")
-        ensure_column("documents", "folder_id", "INTEGER")
-        ensure_column("documents", "description", "TEXT")
-        ensure_column("documents", "status", "TEXT DEFAULT 'Черновик'")
-        ensure_column("activity_log", "project_name", "TEXT")
-        ensure_column("activity_log", "folder_name", "TEXT")
-        
-        # 3. Админ по умолчанию (с безопасной проверкой bcrypt)
-        cursor.execute("SELECT id, password FROM users WHERE username='admin'")
-        admin_user = cursor.fetchone()
-        if not admin_user:
-            hashed_password = bcrypt.hashpw('1234'.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
-            cursor.execute("INSERT INTO users (username, password, role) VALUES ('admin', ?, 'admin')", (hashed_password,))
-        else:
-            admin_id = admin_user[0]
-            stored_pwd = admin_user[1]
-            if stored_pwd and not str(stored_pwd).startswith('$2b$'):
-                hashed_password = bcrypt.hashpw(str(stored_pwd).encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
-                cursor.execute("UPDATE users SET password=? WHERE id=?", (hashed_password, admin_id))
-        
-        # 4. Проект по умолчанию
-        cursor.execute("SELECT id FROM projects WHERE name='Общий проект'")
-        if not cursor.fetchone():
-            cursor.execute("INSERT INTO projects (name, color, created_at) VALUES ('Общий проект', '#667eea', ?)",
-                          (datetime.now().isoformat(),))
-        
-        conn.commit()
-    except Exception as e:
-        st.error(f"Критическая ошибка инициализации БД: {e}")
+    """Инициализация БД при старте"""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        try:
+            # 1. Создание основных таблиц
+            cursor.execute('''CREATE TABLE IF NOT EXISTS users
+                (id INTEGER PRIMARY KEY, username TEXT UNIQUE, password TEXT, role TEXT)''')
+            cursor.execute('''CREATE TABLE IF NOT EXISTS projects
+                (id INTEGER PRIMARY KEY, name TEXT UNIQUE, color TEXT DEFAULT '#667eea', created_at TEXT)''')
+            cursor.execute('''CREATE TABLE IF NOT EXISTS folders
+                (id INTEGER PRIMARY KEY, project_id INTEGER, parent_folder_id INTEGER,
+                name TEXT, created_at TEXT, created_by TEXT)''')
+            cursor.execute('''CREATE TABLE IF NOT EXISTS documents
+                (id INTEGER PRIMARY KEY, project_id INTEGER, folder_id INTEGER,
+                name TEXT, tags TEXT, description TEXT, status TEXT DEFAULT 'Черновик',
+                created_by TEXT, created_at TEXT)''')
+            cursor.execute('''CREATE TABLE IF NOT EXISTS versions
+                (id INTEGER PRIMARY KEY, document_id INTEGER, version_num INTEGER,
+                file_path TEXT, uploaded_by TEXT, uploaded_at TEXT)''')
+            cursor.execute('''CREATE TABLE IF NOT EXISTS activity_log
+                (id INTEGER PRIMARY KEY, user TEXT, action TEXT,
+                document_name TEXT, project_name TEXT, folder_name TEXT, timestamp TEXT)''')
+            
+            # 2. Надежные миграции через PRAGMA
+            def ensure_column(table_name, column_name, column_type):
+                cursor.execute(f"PRAGMA table_info({table_name})")
+                columns = [row[1] for row in cursor.fetchall()]
+                if column_name not in columns:
+                    cursor.execute(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_type}")
+            
+            ensure_column("projects", "color", "TEXT DEFAULT '#667eea'")
+            ensure_column("projects", "created_at", "TEXT")
+            ensure_column("documents", "folder_id", "INTEGER")
+            ensure_column("documents", "description", "TEXT")
+            ensure_column("documents", "status", "TEXT DEFAULT 'Черновик'")
+            ensure_column("activity_log", "project_name", "TEXT")
+            ensure_column("activity_log", "folder_name", "TEXT")
+            
+            # 3. Админ по умолчанию
+            cursor.execute("SELECT id, password FROM users WHERE username='admin'")
+            admin_user = cursor.fetchone()
+            if not admin_user:
+                hashed_password = bcrypt.hashpw('1234'.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+                cursor.execute("INSERT INTO users (username, password, role) VALUES ('admin', ?, 'admin')", (hashed_password,))
+            else:
+                admin_id = admin_user[0]
+                stored_pwd = admin_user[1]
+                if stored_pwd and not str(stored_pwd).startswith('$2b$'):
+                    hashed_password = bcrypt.hashpw(str(stored_pwd).encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+                    cursor.execute("UPDATE users SET password=? WHERE id=?", (hashed_password, admin_id))
+            
+            # 4. Проект по умолчанию
+            cursor.execute("SELECT id FROM projects WHERE name='Общий проект'")
+            if not cursor.fetchone():
+                cursor.execute("INSERT INTO projects (name, color, created_at) VALUES ('Общий проект', '#667eea', ?)",
+                              (datetime.now().isoformat(),))
+            
+            conn.commit()
+        except Exception as e:
+            st.error(f"Критическая ошибка инициализации БД: {e}")
 
 # Инициализация при старте
 init_db()
@@ -141,77 +148,76 @@ if "role" not in st.session_state:
 # УТИЛИТЫ
 # ==========================================
 def log_activity(action, document_name=None, project_name=None, folder_name=None):
-    """Безопасное логирование с защитой от ошибок схемы БД"""
     try:
-        conn = get_db()
-        cursor = conn.cursor()
-        cursor.execute("""INSERT INTO activity_log (user, action, document_name, project_name, folder_name, timestamp)
-            VALUES (?, ?, ?, ?, ?, ?)""",
-            (st.session_state.username, action, document_name, project_name, folder_name, datetime.now().isoformat()))
-        conn.commit()
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""INSERT INTO activity_log (user, action, document_name, project_name, folder_name, timestamp)
+                VALUES (?, ?, ?, ?, ?, ?)""",
+                (st.session_state.username, action, document_name, project_name, folder_name, datetime.now().isoformat()))
+            conn.commit()
     except sqlite3.OperationalError:
         try:
-            conn = get_db()
-            cursor = conn.cursor()
-            cursor.execute("""INSERT INTO activity_log (user, action, document_name, timestamp)
-                VALUES (?, ?, ?, ?)""",
-                (st.session_state.username, action, document_name, datetime.now().isoformat()))
-            conn.commit()
+            with get_db() as conn:
+                cursor = conn.cursor()
+                cursor.execute("""INSERT INTO activity_log (user, action, document_name, timestamp)
+                    VALUES (?, ?, ?, ?)""",
+                    (st.session_state.username, action, document_name, datetime.now().isoformat()))
+                conn.commit()
         except:
             pass
             
 def get_folder_depth(folder_id):
     if folder_id is None:
         return 0
-    conn = get_db()
-    cursor = conn.cursor()
     depth = 0
     current_id = folder_id
-    while current_id is not None and depth < 10:
-        cursor.execute("SELECT parent_folder_id FROM folders WHERE id=?", (current_id,))
-        result = cursor.fetchone()
-        if result:
-            current_id = result[0] if isinstance(result, tuple) else result['parent_folder_id']
-            depth += 1
-        else:
-            break
+    with get_db() as conn:
+        cursor = conn.cursor()
+        while current_id is not None and depth < 10:
+            cursor.execute("SELECT parent_folder_id FROM folders WHERE id=?", (current_id,))
+            result = cursor.fetchone()
+            if result:
+                current_id = result[0] if isinstance(result, tuple) else result['parent_folder_id']
+                depth += 1
+            else:
+                break
     return depth
 
 def get_ancestor_path(folder_id):
     path = set()
     if folder_id is None:
         return path
-    conn = get_db()
-    cursor = conn.cursor()
-    current = folder_id
-    while current is not None:
-        path.add(current)
-        cursor.execute("SELECT parent_folder_id FROM folders WHERE id=?", (current,))
-        res = cursor.fetchone()
-        if res:
-            current = res[0] if isinstance(res, tuple) else res['parent_folder_id']
-        else:
-            break
+    with get_db() as conn:
+        cursor = conn.cursor()
+        current = folder_id
+        while current is not None:
+            path.add(current)
+            cursor.execute("SELECT parent_folder_id FROM folders WHERE id=?", (current,))
+            res = cursor.fetchone()
+            if res:
+                current = res[0] if isinstance(res, tuple) else res['parent_folder_id']
+            else:
+                break
     return path
 
 def get_breadcrumb_chain(folder_id):
     chain = []
     if folder_id is None:
         return chain
-    conn = get_db()
-    cursor = conn.cursor()
-    current = folder_id
-    while current is not None:
-        cursor.execute("SELECT id, name, parent_folder_id FROM folders WHERE id=?", (current,))
-        res = cursor.fetchone()
-        if res:
-            fid = res[0] if isinstance(res, tuple) else res['id']
-            fname = res[1] if isinstance(res, tuple) else res['name']
-            pid = res[2] if isinstance(res, tuple) else res['parent_folder_id']
-            chain.append((fid, fname))
-            current = pid
-        else:
-            break
+    with get_db() as conn:
+        cursor = conn.cursor()
+        current = folder_id
+        while current is not None:
+            cursor.execute("SELECT id, name, parent_folder_id FROM folders WHERE id=?", (current,))
+            res = cursor.fetchone()
+            if res:
+                fid = res[0] if isinstance(res, tuple) else res['id']
+                fname = res[1] if isinstance(res, tuple) else res['name']
+                pid = res[2] if isinstance(res, tuple) else res['parent_folder_id']
+                chain.append((fid, fname))
+                current = pid
+            else:
+                break
     chain.reverse()
     return chain
 
@@ -240,15 +246,15 @@ def get_file_icon(filename):
 
 @st.cache_data(ttl=60, show_spinner=False)
 def get_all_tags(project_id, folder_id=None):
-    conn = get_db()
-    cursor = conn.cursor()
-    if folder_id:
-        cursor.execute("SELECT tags FROM documents WHERE project_id=? AND folder_id=? AND tags IS NOT NULL AND tags != ''",
-                      (project_id, folder_id))
-    else:
-        cursor.execute("SELECT tags FROM documents WHERE project_id=? AND tags IS NOT NULL AND tags != ''",
-                      (project_id,))
-    rows = cursor.fetchall()
+    with get_db() as conn:
+        cursor = conn.cursor()
+        if folder_id:
+            cursor.execute("SELECT tags FROM documents WHERE project_id=? AND folder_id=? AND tags IS NOT NULL AND tags != ''",
+                          (project_id, folder_id))
+        else:
+            cursor.execute("SELECT tags FROM documents WHERE project_id=? AND tags IS NOT NULL AND tags != ''",
+                          (project_id,))
+        rows = cursor.fetchall()
     
     tags_set = set()
     for row in rows:
@@ -262,33 +268,32 @@ def get_all_tags(project_id, folder_id=None):
 
 @st.cache_data(ttl=30, show_spinner=False)
 def get_all_projects():
-    """Кэшированное получение списка проектов"""
-    conn = get_db()
-    cursor = conn.cursor()
-    try:
-        cursor.execute("""
-            SELECT p.id, p.name, p.color, p.created_at,
-                   COUNT(DISTINCT d.id) as doc_count,
-                   COUNT(DISTINCT f.id) as folder_count,
-                   MAX(v.uploaded_at) as last_update
-            FROM projects p
-            LEFT JOIN documents d ON p.id = d.project_id
-            LEFT JOIN folders f ON p.id = f.project_id
-            LEFT JOIN versions v ON d.id = v.document_id
-            GROUP BY p.id
-            ORDER BY last_update DESC
-        """)
-        rows = cursor.fetchall()
-        result = []
-        for row in rows:
-            if hasattr(row, 'keys'):
-                result.append(dict(row))
-            else:
-                result.append(row)
-        return result
-    except sqlite3.OperationalError as e:
-        st.error(f"Ошибка запроса проектов: {e}")
-        return []
+    with get_db() as conn:
+        cursor = conn.cursor()
+        try:
+            cursor.execute("""
+                SELECT p.id, p.name, p.color, p.created_at,
+                       COUNT(DISTINCT d.id) as doc_count,
+                       COUNT(DISTINCT f.id) as folder_count,
+                       MAX(v.uploaded_at) as last_update
+                FROM projects p
+                LEFT JOIN documents d ON p.id = d.project_id
+                LEFT JOIN folders f ON p.id = f.project_id
+                LEFT JOIN versions v ON d.id = v.document_id
+                GROUP BY p.id
+                ORDER BY last_update DESC
+            """)
+            rows = cursor.fetchall()
+            result = []
+            for row in rows:
+                if hasattr(row, 'keys'):
+                    result.append(dict(row))
+                else:
+                    result.append(row)
+            return result
+        except sqlite3.OperationalError as e:
+            st.error(f"Ошибка запроса проектов: {e}")
+            return []
 
 # ==========================================
 # ГЛОБАЛЬНЫЕ СТИЛИ
@@ -360,10 +365,10 @@ def login():
         pwd = st.text_input("Пароль", type="password", placeholder="••••")
         
         if st.button("Войти", use_container_width=True, type="primary"):
-            conn = get_db()
-            cursor = conn.cursor()
-            cursor.execute("SELECT id, username, password, role FROM users WHERE username=?", (user,))
-            result = cursor.fetchone()
+            with get_db() as conn:
+                cursor = conn.cursor()
+                cursor.execute("SELECT id, username, password, role FROM users WHERE username=?", (user,))
+                result = cursor.fetchone()
 
             if result:
                 stored_password = result[2]
@@ -404,18 +409,19 @@ def render_sidebar():
     st.sidebar.markdown("---")
     if st.session_state.current_view in ["project", "folder"]:
         st.sidebar.markdown("##### 📂 Навигация")
-        conn = get_db()
-        cursor = conn.cursor()
-        if st.session_state.current_view == "folder":
-            cursor.execute("SELECT project_id FROM folders WHERE id=?", (st.session_state.current_folder_id,))
-            project_id = cursor.fetchone()[0]
-        else:
-            project_id = st.session_state.current_project_id
-        if st.session_state.sidebar_last_project != project_id:
-            st.session_state.sidebar_expanded = set()
-            st.session_state.sidebar_last_project = project_id
-        cursor.execute("SELECT id, name, parent_folder_id FROM folders WHERE project_id=? ORDER BY name", (project_id,))
-        all_folders = cursor.fetchall()
+        with get_db() as conn:
+            cursor = conn.cursor()
+            if st.session_state.current_view == "folder":
+                cursor.execute("SELECT project_id FROM folders WHERE id=?", (st.session_state.current_folder_id,))
+                project_id = cursor.fetchone()[0]
+            else:
+                project_id = st.session_state.current_project_id
+            if st.session_state.sidebar_last_project != project_id:
+                st.session_state.sidebar_expanded = set()
+                st.session_state.sidebar_last_project = project_id
+            cursor.execute("SELECT id, name, parent_folder_id FROM folders WHERE project_id=? ORDER BY name", (project_id,))
+            all_folders = cursor.fetchall()
+        
         children_map = defaultdict(list)
         for f in all_folders:
             fid = get_val(f, 'id', 0)
@@ -425,6 +431,7 @@ def render_sidebar():
         ancestor_ids = get_ancestor_path(st.session_state.current_folder_id)
         for aid in ancestor_ids:
             st.session_state.sidebar_expanded.add(aid)
+            
         def draw_tree(parent_id, depth=0):
             children = children_map.get(parent_id, [])
             if not children:
@@ -494,22 +501,22 @@ def render_users_screen():
         
         if st.button("Создать пользователя", type="primary"):
             if new_username and new_password:
-                conn = get_db()
-                cursor = conn.cursor()
-                hashed = bcrypt.hashpw(new_password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
-                try:
-                    cursor.execute("INSERT INTO users (username, password, role) VALUES (?, ?, ?)",
-                                 (new_username, hashed, new_role))
-                    conn.commit()
-                    st.success(f"Пользователь {new_username} создан!")
-                except sqlite3.IntegrityError:
-                    st.error("Пользователь с таким логином уже существует")
+                with get_db() as conn:
+                    cursor = conn.cursor()
+                    hashed = bcrypt.hashpw(new_password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+                    try:
+                        cursor.execute("INSERT INTO users (username, password, role) VALUES (?, ?, ?)",
+                                     (new_username, hashed, new_role))
+                        conn.commit()
+                        st.success(f"Пользователь {new_username} создан!")
+                    except sqlite3.IntegrityError:
+                        st.error("Пользователь с таким логином уже существует")
                 st.rerun()
     
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("SELECT id, username, role FROM users ORDER BY username")
-    users = cursor.fetchall()
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT id, username, role FROM users ORDER BY username")
+        users = cursor.fetchall()
     
     for user in users:
         user_id = get_val(user, 'id', 0)
@@ -524,10 +531,10 @@ def render_users_screen():
         with col3:
             if username != 'admin':
                 if st.button("🗑️ Удалить", key=f"del_user_{user_id}"):
-                    conn = get_db()
-                    cursor = conn.cursor()
-                    cursor.execute("DELETE FROM users WHERE id=?", (user_id,))
-                    conn.commit()
+                    with get_db() as conn:
+                        cursor = conn.cursor()
+                        cursor.execute("DELETE FROM users WHERE id=?", (user_id,))
+                        conn.commit()
                     st.rerun()
         with col4:
             new_role = st.selectbox("Роль", ["viewer", "editor", "admin"], 
@@ -535,10 +542,10 @@ def render_users_screen():
                                    key=f"role_{user_id}")
             if new_role != role:
                 if st.button("💾 Сохранить", key=f"save_role_{user_id}"):
-                    conn = get_db()
-                    cursor = conn.cursor()
-                    cursor.execute("UPDATE users SET role=? WHERE id=?", (new_role, user_id))
-                    conn.commit()
+                    with get_db() as conn:
+                        cursor = conn.cursor()
+                        cursor.execute("UPDATE users SET role=? WHERE id=?", (new_role, user_id))
+                        conn.commit()
                     st.rerun()
 
 # ==========================================
@@ -689,11 +696,11 @@ def render_document_card(doc, context_project_name, context_folder_name=None):
             st.markdown(f"**📊 Версий:** {doc_version}")
             st.markdown(f"**📌 Статус:** {status_cfg['icon']} {doc_status}")
         st.markdown("---")
-        conn = get_db()
-        cursor = conn.cursor()
-        cursor.execute("""SELECT id, version_num, file_path, uploaded_by, uploaded_at
-                          FROM versions WHERE document_id=? ORDER BY version_num DESC""", (doc_id,))
-        versions = cursor.fetchall()
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""SELECT id, version_num, file_path, uploaded_by, uploaded_at
+                              FROM versions WHERE document_id=? ORDER BY version_num DESC""", (doc_id,))
+            versions = cursor.fetchall()
         if versions:
             st.markdown("**📜 История версий:**")
             for ver in versions:
@@ -733,10 +740,10 @@ def render_document_card(doc, context_project_name, context_folder_name=None):
             )
             if new_status != doc_status:
                 if st.button("💾 Сохранить статус", key=f"save_status_{doc_id}", use_container_width=True):
-                    conn = get_db()
-                    cursor = conn.cursor()
-                    cursor.execute("UPDATE documents SET status=? WHERE id=?", (new_status, doc_id))
-                    conn.commit()
+                    with get_db() as conn:
+                        cursor = conn.cursor()
+                        cursor.execute("UPDATE documents SET status=? WHERE id=?", (new_status, doc_id))
+                        conn.commit()
                     log_activity(f"изменил статус на '{new_status}'", document_name=doc_name,
                                 project_name=context_project_name, folder_name=context_folder_name)
                     get_all_tags.clear()
@@ -747,10 +754,10 @@ def render_document_card(doc, context_project_name, context_folder_name=None):
             new_name = st.text_input("Новое название", value=doc_name, key=f"rename_{doc_id}")
             if new_name != doc_name and new_name.strip():
                 if st.button("✏️ Переименовать", key=f"rename_btn_{doc_id}", use_container_width=True):
-                    conn = get_db()
-                    cursor = conn.cursor()
-                    cursor.execute("UPDATE documents SET name=? WHERE id=?", (new_name.strip(), doc_id))
-                    conn.commit()
+                    with get_db() as conn:
+                        cursor = conn.cursor()
+                        cursor.execute("UPDATE documents SET name=? WHERE id=?", (new_name.strip(), doc_id))
+                        conn.commit()
                     log_activity("переименовал документ", document_name=f"{doc_name} → {new_name.strip()}",
                                 project_name=context_project_name, folder_name=context_folder_name)
                     get_all_tags.clear()
@@ -759,17 +766,17 @@ def render_document_card(doc, context_project_name, context_folder_name=None):
         with act_col3:
             st.markdown("<br>", unsafe_allow_html=True)
             if st.button(f"🗑️ Удалить документ", key=f"del_doc_{doc_id}", type="primary", use_container_width=True):
-                conn = get_db()
-                cursor = conn.cursor()
-                cursor.execute("SELECT file_path FROM versions WHERE document_id=?", (doc_id,))
-                files = cursor.fetchall()
-                for f in files:
-                    f_path = get_val(f, 'file_path', 0)
-                    if os.path.exists(f_path):
-                        os.remove(f_path)
-                cursor.execute("DELETE FROM versions WHERE document_id=?", (doc_id,))
-                cursor.execute("DELETE FROM documents WHERE id=?", (doc_id,))
-                conn.commit()
+                with get_db() as conn:
+                    cursor = conn.cursor()
+                    cursor.execute("SELECT file_path FROM versions WHERE document_id=?", (doc_id,))
+                    files = cursor.fetchall()
+                    for f in files:
+                        f_path = get_val(f, 'file_path', 0)
+                        if os.path.exists(f_path):
+                            os.remove(f_path)
+                    cursor.execute("DELETE FROM versions WHERE document_id=?", (doc_id,))
+                    cursor.execute("DELETE FROM documents WHERE id=?", (doc_id,))
+                    conn.commit()
                 log_activity("удалил документ", document_name=doc_name,
                             project_name=context_project_name, folder_name=context_folder_name)
                 get_all_tags.clear()
@@ -801,44 +808,44 @@ def render_upload_form(project_id, folder_id, project_name, folder_name=None):
             elif not uploaded_file:
                 st.error("Выберите файл для загрузки!")
             else:
-                conn = get_db()
-                cursor = conn.cursor()
-                if folder_id:
-                    cursor.execute("SELECT id FROM documents WHERE name=? AND folder_id=?", (doc_name.strip(), folder_id))
-                else:
-                    cursor.execute("SELECT id FROM documents WHERE name=? AND project_id=? AND folder_id IS NULL", (doc_name.strip(), project_id))
-                doc = cursor.fetchone()
-                file_ext = uploaded_file.name.split('.')[-1]
-                unique_filename = f"{uuid.uuid4().hex}.{file_ext}"
-                file_path = os.path.join(UPLOAD_DIR, unique_filename)
-                with open(file_path, "wb") as f:
-                    f.write(uploaded_file.getbuffer())
-                if doc:
-                    doc_id = get_val(doc, 'id', 0)
-                    cursor.execute("SELECT MAX(version_num) FROM versions WHERE document_id=?", (doc_id,))
-                    res = cursor.fetchone()
-                    max_ver = (res[0] if isinstance(res, tuple) else res['MAX(version_num)']) or 0
-                    new_ver = max_ver + 1
-                    cursor.execute("INSERT INTO versions (document_id, version_num, file_path, uploaded_by, uploaded_at) VALUES (?, ?, ?, ?, ?)",
-                                   (doc_id, new_ver, file_path, st.session_state.username, datetime.now().isoformat()))
-                    st.success(f"✅ Добавлена версия {new_ver} документа '{doc_name}'")
-                    log_activity("загрузил новую версию", document_name=doc_name, project_name=project_name, folder_name=folder_name)
-                else:
+                with get_db() as conn:
+                    cursor = conn.cursor()
                     if folder_id:
-                        cursor.execute("""INSERT INTO documents (project_id, folder_id, name, tags, description, status, created_by, created_at)
-                                          VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                                       (project_id, folder_id, doc_name.strip(), tags, description, status, st.session_state.username, datetime.now().isoformat()))
+                        cursor.execute("SELECT id FROM documents WHERE name=? AND folder_id=?", (doc_name.strip(), folder_id))
                     else:
-                        cursor.execute("""INSERT INTO documents (project_id, name, tags, description, status, created_by, created_at)
-                                          VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                                       (project_id, doc_name.strip(), tags, description, status, st.session_state.username, datetime.now().isoformat()))
-                    
-                    doc_id = cursor.lastrowid
-                    cursor.execute("INSERT INTO versions (document_id, version_num, file_path, uploaded_by, uploaded_at) VALUES (?, ?, ?, ?, ?)",
-                                   (doc_id, 1, file_path, st.session_state.username, datetime.now().isoformat()))
-                    st.success(f"✅ Документ '{doc_name.strip()}' создан!")
-                    log_activity("загрузил документ", document_name=doc_name.strip(), project_name=project_name, folder_name=folder_name)
-                conn.commit()
+                        cursor.execute("SELECT id FROM documents WHERE name=? AND project_id=? AND folder_id IS NULL", (doc_name.strip(), project_id))
+                    doc = cursor.fetchone()
+                    file_ext = uploaded_file.name.split('.')[-1]
+                    unique_filename = f"{uuid.uuid4().hex}.{file_ext}"
+                    file_path = os.path.join(UPLOAD_DIR, unique_filename)
+                    with open(file_path, "wb") as f:
+                        f.write(uploaded_file.getbuffer())
+                    if doc:
+                        doc_id = get_val(doc, 'id', 0)
+                        cursor.execute("SELECT MAX(version_num) FROM versions WHERE document_id=?", (doc_id,))
+                        res = cursor.fetchone()
+                        max_ver = (res[0] if isinstance(res, tuple) else res['MAX(version_num)']) or 0
+                        new_ver = max_ver + 1
+                        cursor.execute("INSERT INTO versions (document_id, version_num, file_path, uploaded_by, uploaded_at) VALUES (?, ?, ?, ?, ?)",
+                                       (doc_id, new_ver, file_path, st.session_state.username, datetime.now().isoformat()))
+                        st.success(f"✅ Добавлена версия {new_ver} документа '{doc_name}'")
+                        log_activity("загрузил новую версию", document_name=doc_name, project_name=project_name, folder_name=folder_name)
+                    else:
+                        if folder_id:
+                            cursor.execute("""INSERT INTO documents (project_id, folder_id, name, tags, description, status, created_by, created_at)
+                                              VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                                           (project_id, folder_id, doc_name.strip(), tags, description, status, st.session_state.username, datetime.now().isoformat()))
+                        else:
+                            cursor.execute("""INSERT INTO documents (project_id, name, tags, description, status, created_by, created_at)
+                                              VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                                           (project_id, doc_name.strip(), tags, description, status, st.session_state.username, datetime.now().isoformat()))
+                        
+                        doc_id = cursor.lastrowid
+                        cursor.execute("INSERT INTO versions (document_id, version_num, file_path, uploaded_by, uploaded_at) VALUES (?, ?, ?, ?, ?)",
+                                       (doc_id, 1, file_path, st.session_state.username, datetime.now().isoformat()))
+                        st.success(f"✅ Документ '{doc_name.strip()}' создан!")
+                        log_activity("загрузил документ", document_name=doc_name.strip(), project_name=project_name, folder_name=folder_name)
+                    conn.commit()
                 get_all_tags.clear()
                 get_all_projects.clear()
                 st.session_state.show_upload_form = False
@@ -880,34 +887,34 @@ def render_main_screen():
             proj_color = st.color_picker("Цвет", value="#667eea", key="new_proj_color")
         if st.button("🚀 Создать проект", use_container_width=True, type="primary"):
             if new_proj_name.strip():
-                conn = get_db()
-                cursor = conn.cursor()
-                cursor.execute("SELECT name FROM projects WHERE name=?", (new_proj_name.strip(),))
-                if cursor.fetchone():
-                    st.error("Проект с таким названием уже существует!")
-                else:
-                    cursor.execute("INSERT INTO projects (name, color, created_at) VALUES (?, ?, ?)",
-                                   (new_proj_name.strip(), proj_color, datetime.now().isoformat()))
-                    conn.commit()
-                    log_activity("создал проект", project_name=new_proj_name.strip())
-                    get_all_projects.clear()
-                    st.success(f"✅ Проект '{new_proj_name.strip()}' создан!")
-                    st.rerun()
+                with get_db() as conn:
+                    cursor = conn.cursor()
+                    cursor.execute("SELECT name FROM projects WHERE name=?", (new_proj_name.strip(),))
+                    if cursor.fetchone():
+                        st.error("Проект с таким названием уже существует!")
+                    else:
+                        cursor.execute("INSERT INTO projects (name, color, created_at) VALUES (?, ?, ?)",
+                                       (new_proj_name.strip(), proj_color, datetime.now().isoformat()))
+                        conn.commit()
+                log_activity("создал проект", project_name=new_proj_name.strip())
+                get_all_projects.clear()
+                st.success(f"✅ Проект '{new_proj_name.strip()}' создан!")
+                st.rerun()
             else:
                 st.warning("Введите название проекта")
                 
     st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
     
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("SELECT COUNT(*) FROM projects")
-    total_projects = cursor.fetchone()[0]
-    cursor.execute("SELECT COUNT(*) FROM documents")
-    total_docs = cursor.fetchone()[0]
-    cursor.execute("SELECT COUNT(*) FROM folders")
-    total_folders = cursor.fetchone()[0]
-    cursor.execute("SELECT COUNT(*) FROM versions")
-    total_versions = cursor.fetchone()[0]
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) FROM projects")
+        total_projects = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(*) FROM documents")
+        total_docs = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(*) FROM folders")
+        total_folders = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(*) FROM versions")
+        total_versions = cursor.fetchone()[0]
 
     mcol1, mcol2, mcol3, mcol4 = st.columns(4)
     with mcol1:
@@ -963,27 +970,27 @@ def render_main_screen():
                         st.markdown("<br>", unsafe_allow_html=True)
                         if st.button("💾 Сохранить", key=f"save_proj_{proj_id}", use_container_width=True):
                             if new_name.strip() and new_name.strip() != proj_name:
-                                conn = get_db()
-                                cursor = conn.cursor()
-                                cursor.execute("UPDATE projects SET name=?, color=? WHERE id=?", (new_name.strip(), new_color, proj_id))
-                                conn.commit()
+                                with get_db() as conn:
+                                    cursor = conn.cursor()
+                                    cursor.execute("UPDATE projects SET name=?, color=? WHERE id=?", (new_name.strip(), new_color, proj_id))
+                                    conn.commit()
                                 log_activity("обновил проект", project_name=new_name.strip())
                                 st.success("Проект обновлён!")
                                 st.rerun()
                     if st.button(f"🗑️ Удалить проект '{proj_name}'", key=f"del_proj_{proj_id}", type="primary"):
-                        conn = get_db()
-                        cursor = conn.cursor()
-                        cursor.execute("SELECT file_path FROM versions v JOIN documents d ON v.document_id=d.id WHERE d.project_id=?", (proj_id,))
-                        files = cursor.fetchall()
-                        for f in files:
-                            f_path = get_val(f, 'file_path', 0)
-                            if os.path.exists(f_path):
-                                os.remove(f_path)
-                        cursor.execute("DELETE FROM versions WHERE document_id IN (SELECT id FROM documents WHERE project_id=?)", (proj_id,))
-                        cursor.execute("DELETE FROM documents WHERE project_id=?", (proj_id,))
-                        cursor.execute("DELETE FROM folders WHERE project_id=?", (proj_id,))
-                        cursor.execute("DELETE FROM projects WHERE id=?", (proj_id,))
-                        conn.commit()
+                        with get_db() as conn:
+                            cursor = conn.cursor()
+                            cursor.execute("SELECT file_path FROM versions v JOIN documents d ON v.document_id=d.id WHERE d.project_id=?", (proj_id,))
+                            files = cursor.fetchall()
+                            for f in files:
+                                f_path = get_val(f, 'file_path', 0)
+                                if os.path.exists(f_path):
+                                    os.remove(f_path)
+                            cursor.execute("DELETE FROM versions WHERE document_id IN (SELECT id FROM documents WHERE project_id=?)", (proj_id,))
+                            cursor.execute("DELETE FROM documents WHERE project_id=?", (proj_id,))
+                            cursor.execute("DELETE FROM folders WHERE project_id=?", (proj_id,))
+                            cursor.execute("DELETE FROM projects WHERE id=?", (proj_id,))
+                            conn.commit()
                         log_activity("удалил проект", project_name=proj_name)
                         get_all_projects.clear()
                         get_all_tags.clear()
@@ -994,11 +1001,11 @@ def render_main_screen():
         st.info("Пока нет проектов. Создайте первый проект выше! 🚀")
     st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
     st.subheader("📈 Последняя активность")
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("""SELECT user, action, document_name, project_name, folder_name, timestamp
-                      FROM activity_log ORDER BY timestamp DESC LIMIT 15""")
-    activities = cursor.fetchall()
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""SELECT user, action, document_name, project_name, folder_name, timestamp
+                          FROM activity_log ORDER BY timestamp DESC LIMIT 15""")
+        activities = cursor.fetchall()
     if activities:
         for act in activities:
             user = get_val(act, 'user', 0)
@@ -1020,10 +1027,10 @@ def render_main_screen():
 # ЭКРАН: ПРОЕКТ
 # ==========================================
 def render_project_screen():
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("SELECT name, color FROM projects WHERE id=?", (st.session_state.current_project_id,))
-    project = cursor.fetchone()
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT name, color FROM projects WHERE id=?", (st.session_state.current_project_id,))
+        project = cursor.fetchone()
     if not project:
         st.error("Проект не найден")
         st.session_state.current_view = "main"
@@ -1040,16 +1047,16 @@ def render_project_screen():
     </div>
     """, unsafe_allow_html=True)
     render_breadcrumbs(project_name=proj_name)
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("SELECT COUNT(*) FROM folders WHERE project_id=?", (st.session_state.current_project_id,))
-    folder_count = cursor.fetchone()[0]
-    cursor.execute("SELECT COUNT(*) FROM documents WHERE project_id=?", (st.session_state.current_project_id,))
-    doc_count = cursor.fetchone()[0]
-    cursor.execute("""SELECT COUNT(*) FROM versions v
-                      JOIN documents d ON v.document_id=d.id WHERE d.project_id=?""",
-                   (st.session_state.current_project_id,))
-    ver_count = cursor.fetchone()[0]
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) FROM folders WHERE project_id=?", (st.session_state.current_project_id,))
+        folder_count = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(*) FROM documents WHERE project_id=?", (st.session_state.current_project_id,))
+        doc_count = cursor.fetchone()[0]
+        cursor.execute("""SELECT COUNT(*) FROM versions v
+                          JOIN documents d ON v.document_id=d.id WHERE d.project_id=?""",
+                       (st.session_state.current_project_id,))
+        ver_count = cursor.fetchone()[0]
     pm1, pm2, pm3 = st.columns(3)
     with pm1:
         st.metric("📂 Папок", folder_count)
@@ -1064,25 +1071,25 @@ def render_project_screen():
             new_folder_name = st.text_input("Название папки", key="new_folder_proj")
             if st.button("📂 Создать папку", use_container_width=True, type="primary"):
                 if new_folder_name.strip():
-                    conn = get_db()
-                    cursor = conn.cursor()
-                    cursor.execute("INSERT INTO folders (project_id, parent_folder_id, name, created_at, created_by) VALUES (?, NULL, ?, ?, ?)",
-                                   (st.session_state.current_project_id, new_folder_name.strip(), datetime.now().isoformat(), st.session_state.username))
-                    conn.commit()
+                    with get_db() as conn:
+                        cursor = conn.cursor()
+                        cursor.execute("INSERT INTO folders (project_id, parent_folder_id, name, created_at, created_by) VALUES (?, NULL, ?, ?, ?)",
+                                       (st.session_state.current_project_id, new_folder_name.strip(), datetime.now().isoformat(), st.session_state.username))
+                        conn.commit()
                     log_activity("создал папку", project_name=proj_name, folder_name=new_folder_name.strip())
                     get_all_projects.clear()
                     st.success(f"✅ Папка '{new_folder_name.strip()}' создана!")
                     st.rerun()
     with col_action2:
         render_upload_section(st.session_state.current_project_id, None, proj_name, None)
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("""SELECT f.id, f.name,
-                      (SELECT COUNT(*) FROM folders sf WHERE sf.parent_folder_id=f.id) as subfolder_count,
-                      (SELECT COUNT(*) FROM documents d WHERE d.folder_id=f.id) as doc_count
-                      FROM folders f WHERE f.project_id=? AND f.parent_folder_id IS NULL ORDER BY name""",
-                   (st.session_state.current_project_id,))
-    folders = cursor.fetchall()
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""SELECT f.id, f.name,
+                          (SELECT COUNT(*) FROM folders sf WHERE sf.parent_folder_id=f.id) as subfolder_count,
+                          (SELECT COUNT(*) FROM documents d WHERE d.folder_id=f.id) as doc_count
+                          FROM folders f WHERE f.project_id=? AND f.parent_folder_id IS NULL ORDER BY name""",
+                       (st.session_state.current_project_id,))
+        folders = cursor.fetchall()
     if folders:
         st.subheader("📂 Папки")
         cols = st.columns(3)
@@ -1109,14 +1116,14 @@ def render_project_screen():
     st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
     render_search_filters(st.session_state.current_project_id, None)
     st.markdown("##### 📄 Документы в корне проекта")
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("""SELECT d.id, d.name, d.status, d.description, d.tags, MAX(v.version_num) as version, MAX(v.uploaded_at) as updated
-                      FROM documents d
-                      LEFT JOIN versions v ON d.id = v.document_id
-                      WHERE d.project_id=? AND d.folder_id IS NULL
-                      GROUP BY d.id""", (st.session_state.current_project_id,))
-    docs = cursor.fetchall()
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""SELECT d.id, d.name, d.status, d.description, d.tags, MAX(v.version_num) as version, MAX(v.uploaded_at) as updated
+                          FROM documents d
+                          LEFT JOIN versions v ON d.id = v.document_id
+                          WHERE d.project_id=? AND d.folder_id IS NULL
+                          GROUP BY d.id""", (st.session_state.current_project_id,))
+        docs = cursor.fetchall()
     filtered_docs = filter_documents(docs, st.session_state.search_query, st.session_state.filter_status, st.session_state.sort_by)
     if filtered_docs:
         st.caption(f"Найдено документов: {len(filtered_docs)}")
@@ -1131,11 +1138,11 @@ def render_project_screen():
 # ЭКРАН: ПАПКА
 # ==========================================
 def render_folder_screen():
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("SELECT name, project_id, parent_folder_id FROM folders WHERE id=?",
-                   (st.session_state.current_folder_id,))
-    folder = cursor.fetchone()
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT name, project_id, parent_folder_id FROM folders WHERE id=?",
+                       (st.session_state.current_folder_id,))
+        folder = cursor.fetchone()
     if not folder:
         st.error("Папка не найдена")
         st.session_state.current_view = "main"
@@ -1144,8 +1151,10 @@ def render_folder_screen():
     folder_name = get_val(folder, 'name', 0)
     project_id = get_val(folder, 'project_id', 1)
     parent_folder_id = get_val(folder, 'parent_folder_id', 2)
-    cursor.execute("SELECT name, color FROM projects WHERE id=?", (project_id,))
-    project = cursor.fetchone()
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT name, color FROM projects WHERE id=?", (project_id,))
+        project = cursor.fetchone()
     proj_name = get_val(project, 'name', 0)
     proj_color = get_val(project, 'color', 1)
     st.markdown(f"""
@@ -1157,12 +1166,12 @@ def render_folder_screen():
     </div>
     """, unsafe_allow_html=True)
     render_breadcrumbs(project_name=proj_name, folder_id=st.session_state.current_folder_id)
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("SELECT COUNT(*) FROM folders WHERE parent_folder_id=?", (st.session_state.current_folder_id,))
-    sub_count = cursor.fetchone()[0]
-    cursor.execute("SELECT COUNT(*) FROM documents WHERE folder_id=?", (st.session_state.current_folder_id,))
-    doc_count = cursor.fetchone()[0]
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) FROM folders WHERE parent_folder_id=?", (st.session_state.current_folder_id,))
+        sub_count = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(*) FROM documents WHERE folder_id=?", (st.session_state.current_folder_id,))
+        doc_count = cursor.fetchone()[0]
     fm1, fm2 = st.columns(2)
     with fm1:
         st.metric("📂 Подпапок", sub_count)
@@ -1175,10 +1184,10 @@ def render_folder_screen():
             new_folder_name = st.text_input("Новое название папки", value=folder_name, key="rename_folder")
             if st.button("✏️ Переименовать", key="rename_folder_btn", use_container_width=True):
                 if new_folder_name.strip() and new_folder_name.strip() != folder_name:
-                    conn = get_db()
-                    cursor = conn.cursor()
-                    cursor.execute("UPDATE folders SET name=? WHERE id=?", (new_folder_name.strip(), st.session_state.current_folder_id))
-                    conn.commit()
+                    with get_db() as conn:
+                        cursor = conn.cursor()
+                        cursor.execute("UPDATE folders SET name=? WHERE id=?", (new_folder_name.strip(), st.session_state.current_folder_id))
+                        conn.commit()
                     log_activity("переименовал папку", project_name=proj_name,
                                 folder_name=f"{folder_name} → {new_folder_name.strip()}")
                     st.success(f"Папка переименована в '{new_folder_name.strip()}'")
@@ -1186,28 +1195,28 @@ def render_folder_screen():
         with uc2:
             st.markdown("<br>", unsafe_allow_html=True)
             if st.button(f"🗑️ Удалить папку '{folder_name}'", key="del_folder", type="primary", use_container_width=True):
-                conn = get_db()
-                cursor = conn.cursor()
-                cursor.execute("SELECT id FROM documents WHERE folder_id=?", (st.session_state.current_folder_id,))
-                doc_ids = [get_val(d, 'id', 0) for d in cursor.fetchall()]
-                for did in doc_ids:
-                    cursor.execute("SELECT file_path FROM versions WHERE document_id=?", (did,))
-                    files = cursor.fetchall()
-                    for f in files:
-                        f_path = get_val(f, 'file_path', 0)
-                        if os.path.exists(f_path):
-                            os.remove(f_path)
-                    cursor.execute("DELETE FROM versions WHERE document_id=?", (did,))
-                cursor.execute("DELETE FROM documents WHERE folder_id=?", (st.session_state.current_folder_id,))
-                def delete_subfolders(fid):
-                    cursor.execute("SELECT id FROM folders WHERE parent_folder_id=?", (fid,))
-                    subs = cursor.fetchall()
-                    for s in subs:
-                        sid = get_val(s, 'id', 0)
-                        delete_subfolders(sid)
-                    cursor.execute("DELETE FROM folders WHERE id=?", (fid,))
-                delete_subfolders(st.session_state.current_folder_id)
-                conn.commit()
+                with get_db() as conn:
+                    cursor = conn.cursor()
+                    cursor.execute("SELECT id FROM documents WHERE folder_id=?", (st.session_state.current_folder_id,))
+                    doc_ids = [get_val(d, 'id', 0) for d in cursor.fetchall()]
+                    for did in doc_ids:
+                        cursor.execute("SELECT file_path FROM versions WHERE document_id=?", (did,))
+                        files = cursor.fetchall()
+                        for f in files:
+                            f_path = get_val(f, 'file_path', 0)
+                            if os.path.exists(f_path):
+                                os.remove(f_path)
+                        cursor.execute("DELETE FROM versions WHERE document_id=?", (did,))
+                    cursor.execute("DELETE FROM documents WHERE folder_id=?", (st.session_state.current_folder_id,))
+                    def delete_subfolders(fid):
+                        cursor.execute("SELECT id FROM folders WHERE parent_folder_id=?", (fid,))
+                        subs = cursor.fetchall()
+                        for s in subs:
+                            sid = get_val(s, 'id', 0)
+                            delete_subfolders(sid)
+                        cursor.execute("DELETE FROM folders WHERE id=?", (fid,))
+                    delete_subfolders(st.session_state.current_folder_id)
+                    conn.commit()
                 log_activity("удалил папку", project_name=proj_name, folder_name=folder_name)
                 st.session_state.current_view = "project"
                 st.session_state.current_project_id = project_id
@@ -1224,12 +1233,12 @@ def render_folder_screen():
                 new_subfolder_name = st.text_input("Название подпапки", key="new_subfolder")
                 if st.button("📂 Создать подпапку", use_container_width=True, type="primary"):
                     if new_subfolder_name.strip():
-                        conn = get_db()
-                        cursor = conn.cursor()
-                        cursor.execute("INSERT INTO folders (project_id, parent_folder_id, name, created_at, created_by) VALUES (?, ?, ?, ?, ?)",
-                                       (project_id, st.session_state.current_folder_id, new_subfolder_name.strip(),
-                                        datetime.now().isoformat(), st.session_state.username))
-                        conn.commit()
+                        with get_db() as conn:
+                            cursor = conn.cursor()
+                            cursor.execute("INSERT INTO folders (project_id, parent_folder_id, name, created_at, created_by) VALUES (?, ?, ?, ?, ?)",
+                                           (project_id, st.session_state.current_folder_id, new_subfolder_name.strip(),
+                                            datetime.now().isoformat(), st.session_state.username))
+                            conn.commit()
                         log_activity("создал папку", project_name=proj_name, folder_name=new_subfolder_name.strip())
                         get_all_projects.clear()
                         st.success(f"✅ Папка '{new_subfolder_name.strip()}' создана!")
@@ -1239,14 +1248,14 @@ def render_folder_screen():
     else:
         st.warning(f"⚠️ Достигнут максимальный уровень вложенности папок ({MAX_FOLDER_DEPTH})")
         render_upload_section(project_id, st.session_state.current_folder_id, proj_name, folder_name)
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("""SELECT f.id, f.name,
-                      (SELECT COUNT(*) FROM folders sf WHERE sf.parent_folder_id=f.id) as subfolder_count,
-                      (SELECT COUNT(*) FROM documents d WHERE d.folder_id=f.id) as doc_count
-                      FROM folders f WHERE f.parent_folder_id=? ORDER BY name""",
-                   (st.session_state.current_folder_id,))
-    subfolders = cursor.fetchall()
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""SELECT f.id, f.name,
+                          (SELECT COUNT(*) FROM folders sf WHERE sf.parent_folder_id=f.id) as subfolder_count,
+                          (SELECT COUNT(*) FROM documents d WHERE d.folder_id=f.id) as doc_count
+                          FROM folders f WHERE f.parent_folder_id=? ORDER BY name""",
+                       (st.session_state.current_folder_id,))
+        subfolders = cursor.fetchall()
     if subfolders:
         st.subheader("📂 Подпапки")
         cols = st.columns(3)
@@ -1273,14 +1282,14 @@ def render_folder_screen():
     st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
     render_search_filters(project_id, st.session_state.current_folder_id)
     st.markdown("##### 📄 Документы в этой папке")
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("""SELECT d.id, d.name, d.status, d.description, d.tags, MAX(v.version_num) as version, MAX(v.uploaded_at) as updated
-                      FROM documents d
-                      LEFT JOIN versions v ON d.id = v.document_id
-                      WHERE d.folder_id=?
-                      GROUP BY d.id""", (st.session_state.current_folder_id,))
-    docs = cursor.fetchall()
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""SELECT d.id, d.name, d.status, d.description, d.tags, MAX(v.version_num) as version, MAX(v.uploaded_at) as updated
+                          FROM documents d
+                          LEFT JOIN versions v ON d.id = v.document_id
+                          WHERE d.folder_id=?
+                          GROUP BY d.id""", (st.session_state.current_folder_id,))
+        docs = cursor.fetchall()
     filtered_docs = filter_documents(docs, st.session_state.search_query, st.session_state.filter_status, st.session_state.sort_by)
     if filtered_docs:
         st.caption(f"Найдено документов: {len(filtered_docs)}")
@@ -1296,20 +1305,20 @@ def render_folder_screen():
 # ==========================================
 def render_stats_screen():
     st.markdown("## 📊 Статистика")
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("SELECT COUNT(*) FROM projects")
-    total_projects = cursor.fetchone()[0]
-    cursor.execute("SELECT COUNT(*) FROM documents")
-    total_docs = cursor.fetchone()[0]
-    cursor.execute("SELECT COUNT(*) FROM folders")
-    total_folders = cursor.fetchone()[0]
-    cursor.execute("SELECT COUNT(*) FROM versions")
-    total_versions = cursor.fetchone()[0]
-    cursor.execute("SELECT COUNT(DISTINCT user) FROM activity_log")
-    active_users = cursor.fetchone()[0]
-    cursor.execute("SELECT status, COUNT(*) FROM documents GROUP BY status")
-    status_counts = cursor.fetchall()
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) FROM projects")
+        total_projects = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(*) FROM documents")
+        total_docs = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(*) FROM folders")
+        total_folders = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(*) FROM versions")
+        total_versions = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(DISTINCT user) FROM activity_log")
+        active_users = cursor.fetchone()[0]
+        cursor.execute("SELECT status, COUNT(*) FROM documents GROUP BY status")
+        status_counts = cursor.fetchall()
     m1, m2, m3, m4, m5 = st.columns(5)
     with m1:
         st.metric("📁 Проектов", total_projects)
@@ -1345,17 +1354,17 @@ def render_stats_screen():
             st.info("Нет данных")
     with col2:
         st.subheader("📁 Проекты по размеру")
-        conn = get_db()
-        cursor = conn.cursor()
-        cursor.execute("""
-            SELECT p.name, p.color, COUNT(DISTINCT d.id) as doc_count
-            FROM projects p
-            LEFT JOIN documents d ON p.id = d.project_id
-            GROUP BY p.id
-            ORDER BY doc_count DESC
-            LIMIT 5
-        """)
-        top_projects = cursor.fetchall()
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT p.name, p.color, COUNT(DISTINCT d.id) as doc_count
+                FROM projects p
+                LEFT JOIN documents d ON p.id = d.project_id
+                GROUP BY p.id
+                ORDER BY doc_count DESC
+                LIMIT 5
+            """)
+            top_projects = cursor.fetchall()
         if top_projects:
             max_docs = max(get_val(tp, 'doc_count', 2) for tp in top_projects) or 1
             for tp in top_projects:
@@ -1377,20 +1386,20 @@ def render_stats_screen():
     st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
     st.subheader("📥 Экспорт данных")
     if st.button("📊 Скачать отчёт (CSV)", use_container_width=True):
-        conn = get_db()
-        cursor = conn.cursor()
-        cursor.execute("""
-            SELECT p.name as project, f.name as folder, d.name as document,
-                   d.status, d.tags, d.description, d.created_by, d.created_at,
-                   MAX(v.version_num) as latest_version, MAX(v.uploaded_at) as last_updated
-            FROM documents d
-            JOIN projects p ON d.project_id = p.id
-            LEFT JOIN folders f ON d.folder_id = f.id
-            LEFT JOIN versions v ON d.id = v.document_id
-            GROUP BY d.id
-            ORDER BY p.name, f.name, d.name
-        """)
-        rows = cursor.fetchall()
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT p.name as project, f.name as folder, d.name as document,
+                       d.status, d.tags, d.description, d.created_by, d.created_at,
+                       MAX(v.version_num) as latest_version, MAX(v.uploaded_at) as last_updated
+                FROM documents d
+                JOIN projects p ON d.project_id = p.id
+                LEFT JOIN folders f ON d.folder_id = f.id
+                LEFT JOIN versions v ON d.id = v.document_id
+                GROUP BY d.id
+                ORDER BY p.name, f.name, d.name
+            """)
+            rows = cursor.fetchall()
         output = io.StringIO()
         writer = csv.writer(output)
         writer.writerow(["Проект", "Папка", "Документ", "Статус", "Теги", "Описание",
@@ -1406,11 +1415,11 @@ def render_stats_screen():
         )
     st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
     st.subheader("📈 Хронология активности")
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("""SELECT user, action, document_name, project_name, folder_name, timestamp
-                      FROM activity_log ORDER BY timestamp DESC LIMIT 30""")
-    activities = cursor.fetchall()
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""SELECT user, action, document_name, project_name, folder_name, timestamp
+                          FROM activity_log ORDER BY timestamp DESC LIMIT 30""")
+        activities = cursor.fetchall()
     if activities:
         for act in activities:
             user = get_val(act, 'user', 0)
