@@ -26,12 +26,15 @@ STATUS_CONFIG = {
 # БАЗА ДАННЫХ
 # ==========================================
 DB_URL = os.getenv("DATABASE_URL")
-if DB_URL and DB_URL.startswith("postgres"):
-    import psycopg2
-    def get_db():
+import streamlit as st
+
+@st.cache_resource
+def get_db():
+    """Кэшированное подключение к БД - создается один раз на сессию"""
+    if DB_URL and DB_URL.startswith("postgres"):
+        import psycopg2
         return psycopg2.connect(DB_URL)
-else:
-    def get_db():
+    else:
         conn = sqlite3.connect("local_db.sqlite", check_same_thread=False)
         conn.row_factory = sqlite3.Row
         return conn
@@ -68,10 +71,23 @@ def init_db():
             cursor.execute(migration)
         except sqlite3.OperationalError:
             pass
-    cursor.execute("SELECT username FROM users WHERE username='admin'")
-    if not cursor.fetchone():
+    # Проверяем, существует ли админ
+    cursor.execute("SELECT id, password FROM users WHERE username='admin'")
+    admin_user = cursor.fetchone()
+
+    if not admin_user:
+        # Создаем нового админа с хешированным паролем
         hashed_password = bcrypt.hashpw('1234'.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
         cursor.execute("INSERT INTO users (username, password, role) VALUES ('admin', ?, 'admin')", (hashed_password,))
+    else:
+        # Админ существует - проверяем, захеширован ли пароль
+        admin_id = get_val(admin_user, 'id', 0)
+        stored_pwd = get_val(admin_user, 'password', 1)
+    
+        # Если пароль не выглядит как bcrypt-хеш (не начинается с $2b$), хешируем его
+        if stored_pwd and not stored_pwd.startswith('$2b$'):
+            hashed_password = bcrypt.hashpw(stored_pwd.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+            cursor.execute("UPDATE users SET password=? WHERE id=?", (hashed_password, admin_id))
     cursor.execute("SELECT id FROM projects WHERE name='Общий проект'")
     if not cursor.fetchone():
         cursor.execute("INSERT INTO projects (name, color, created_at) VALUES ('Общий проект', '#667eea', ?)",
@@ -204,17 +220,20 @@ def get_file_icon(filename):
     }
     return icons.get(ext, '📄')
 
+@st.cache_data(ttl=60, show_spinner=False)
 def get_all_tags(project_id, folder_id=None):
+    """Кэшируется на 60 секунд. При изменении тегов - очистится через clear()"""
     conn = get_db()
     cursor = conn.cursor()
     if folder_id:
-        cursor.execute("SELECT tags FROM documents WHERE project_id=? AND folder_id=? AND tags IS NOT NULL AND tags != ''",
-                       (project_id, folder_id))
+        cursor.execute("SELECT tags FROM documents WHERE project_id=? AND folder_id=? AND tags IS NOT NULL AND tags != '' AND deleted_at IS NULL",
+                      (project_id, folder_id))
     else:
-        cursor.execute("SELECT tags FROM documents WHERE project_id=? AND tags IS NOT NULL AND tags != ''",
-                       (project_id,))
+        cursor.execute("SELECT tags FROM documents WHERE project_id=? AND tags IS NOT NULL AND tags != '' AND deleted_at IS NULL",
+                      (project_id,))
     rows = cursor.fetchall()
     conn.close()
+    
     tags_set = set()
     for row in rows:
         tags_str = row[0] if isinstance(row, tuple) else row['tags']
@@ -224,6 +243,28 @@ def get_all_tags(project_id, folder_id=None):
                 if tag:
                     tags_set.add(tag)
     return sorted(tags_set)
+
+@st.cache_data(ttl=30, show_spinner=False)
+def get_all_projects():
+    """Список всех проектов с кэшированием на 30 секунд"""
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("""
+        SELECT p.id, p.name, p.color, p.created_at,
+        COUNT(DISTINCT d.id) as doc_count,
+        COUNT(DISTINCT f.id) as folder_count,
+        MAX(v.uploaded_at) as last_update
+        FROM projects p
+        LEFT JOIN documents d ON p.id = d.project_id
+        LEFT JOIN folders f ON p.id = f.project_id
+        LEFT JOIN versions v ON d.id = v.document_id
+        WHERE p.deleted_at IS NULL
+        GROUP BY p.id
+        ORDER BY last_update DESC
+    """)
+    result = cursor.fetchall()
+    conn.close()
+    return result
 
 # ==========================================
 # ГЛОБАЛЬНЫЕ СТИЛИ
@@ -299,7 +340,18 @@ def login():
             result = cursor.fetchone()
             if result:
                 stored_password = get_val(result, 'password', 2)
-                if bcrypt.checkpw(pwd.encode('utf-8'), stored_password.encode('utf-8')):
+                try:
+                    if stored_password and bcrypt.checkpw(pwd.encode('utf-8'), stored_password.encode('utf-8')):
+                        st.session_state.logged_in = True
+                        st.session_state.username = user
+                        st.session_state.role = get_val(result, 'role', 3)
+                        st.rerun()
+                    else:
+                        st.error("Неверный логин или пароль")
+                except (ValueError, AttributeError) as e:
+                    # Если хеш некорректный (старый пароль в открытом виде)
+                    st.error("Ошибка аутентификации. Обратитесь к администратору.")
+                    print(f"Auth error: {e}")
                     # Успешный вход
                     st.session_state.logged_in = True
                     st.session_state.username = user
@@ -683,6 +735,8 @@ def render_document_card(doc, context_project_name, context_folder_name=None):
                     log_activity(f"изменил статус на '{new_status}'", document_name=doc_name,
                                 project_name=context_project_name, folder_name=context_folder_name)
                     conn.close()
+                    get_all_tags.clear()
+                    get_all_projects.clear()
                     st.success(f"Статус изменён на '{new_status}'")
                     st.rerun()
         with act_col2:
@@ -697,6 +751,7 @@ def render_document_card(doc, context_project_name, context_folder_name=None):
                                 project_name=context_project_name, folder_name=context_folder_name)
                     conn.close()
                     st.success(f"Документ переименован в '{new_name.strip()}'")
+                    get_all_tags.clear()
                     st.rerun()
         with act_col3:
             st.markdown("<br>", unsafe_allow_html=True)
@@ -715,6 +770,8 @@ def render_document_card(doc, context_project_name, context_folder_name=None):
                 log_activity("удалил документ", document_name=doc_name,
                             project_name=context_project_name, folder_name=context_folder_name)
                 conn.close()
+                get_all_tags.clear()
+                get_all_projects.clear()
                 st.success(f"Документ '{doc_name}' удалён!")
                 st.rerun()
     else:
@@ -780,6 +837,9 @@ def render_upload_form(project_id, folder_id, project_name, folder_name=None):
                     log_activity("загрузил документ", document_name=doc_name.strip(), project_name=project_name, folder_name=folder_name)
                 conn.commit()
                 conn.close()
+                # Очищаем кэши перед перезапуском
+                get_all_tags.clear()
+                get_all_projects.clear()
                 st.session_state.show_upload_form = False
                 st.rerun()
 
@@ -831,6 +891,7 @@ def render_main_screen():
                     conn.commit()
                     log_activity("создал проект", project_name=new_proj_name.strip())
                     conn.close()
+                    get_all_projects.clear()
                     st.success(f"✅ Проект '{new_proj_name.strip()}' создан!")
                     st.rerun()
             else:
@@ -857,22 +918,7 @@ def render_main_screen():
     with mcol4:
         st.metric("📊 Версий", total_versions)
     st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("""
-        SELECT p.id, p.name, p.color, p.created_at,
-               COUNT(DISTINCT d.id) as doc_count,
-               COUNT(DISTINCT f.id) as folder_count,
-               MAX(v.uploaded_at) as last_update
-        FROM projects p
-        LEFT JOIN documents d ON p.id = d.project_id
-        LEFT JOIN folders f ON p.id = f.project_id
-        LEFT JOIN versions v ON d.id = v.document_id
-        GROUP BY p.id
-        ORDER BY last_update DESC
-    """)
-    projects = cursor.fetchall()
-    conn.close()
+    projects = get_all_projects()
     if projects:
         st.subheader("📊 Ваши проекты")
         for proj in projects:
@@ -937,6 +983,8 @@ def render_main_screen():
                         conn.commit()
                         log_activity("удалил проект", project_name=proj_name)
                         conn.close()
+                        get_all_projects.clear()
+                        get_all_tags.clear()
                         st.success(f"Проект '{proj_name}' удалён!")
                         st.rerun()
             st.markdown("")
@@ -1025,6 +1073,7 @@ def render_project_screen():
                     conn.commit()
                     log_activity("создал папку", project_name=proj_name, folder_name=new_folder_name.strip())
                     conn.close()
+                    get_all_projects.clear()
                     st.success(f"✅ Папка '{new_folder_name.strip()}' создана!")
                     st.rerun()
     with col_action2:
@@ -1173,6 +1222,8 @@ def render_folder_screen():
                 st.session_state.current_view = "project"
                 st.session_state.current_project_id = project_id
                 st.session_state.current_folder_id = None
+                get_all_projects.clear()
+                get_all_tags.clear()
                 st.success(f"Папка '{folder_name}' удалена!")
                 st.rerun()
     # Кнопки действий в одну строку
@@ -1192,6 +1243,7 @@ def render_folder_screen():
                         conn.commit()
                         log_activity("создал папку", project_name=proj_name, folder_name=new_subfolder_name.strip())
                         conn.close()
+                        get_all_projects.clear()
                         st.success(f"✅ Папка '{new_subfolder_name.strip()}' создана!")
                         st.rerun()
         with col_action2:
