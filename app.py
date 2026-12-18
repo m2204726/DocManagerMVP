@@ -1411,7 +1411,7 @@ def main():
     elif st.session_state.current_view == "stats":
         render_stats_screen()
     elif st.session_state.current_view == "users":
-    render_users_screen()
+        render_users_screen()
 
 if __name__ == "__main__":
     if not st.session_state.logged_in:
