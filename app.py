@@ -1,6 +1,5 @@
 import os
 import sqlite3
-import bcrypt
 import csv
 import io
 import pandas as pd
@@ -30,8 +29,7 @@ DB_URL = os.getenv("DATABASE_URL")
 
 @contextmanager
 def get_db():
-    """Создает новое подключение к БД и гарантированно закрывает его после использования.
-    Это предотвращает ошибки 'closed database' и проблемы с потоками в Streamlit Cloud."""
+    """Создает новое подключение к БД и гарантированно закрывает его после использования."""
     if DB_URL and str(DB_URL).startswith("postgres"):
         import psycopg2
         conn = psycopg2.connect(DB_URL)
@@ -40,7 +38,6 @@ def get_db():
         finally:
             conn.close()
     else:
-        # Используем абсолютный путь для гарантии прав на запись в Streamlit Cloud
         db_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "local_db.sqlite")
         conn = sqlite3.connect(db_path)
         conn.row_factory = sqlite3.Row
@@ -54,7 +51,6 @@ def init_db():
     with get_db() as conn:
         cursor = conn.cursor()
         try:
-            # 1. Создание основных таблиц
             cursor.execute('''CREATE TABLE IF NOT EXISTS users
                 (id INTEGER PRIMARY KEY, username TEXT UNIQUE, password TEXT, role TEXT)''')
             cursor.execute('''CREATE TABLE IF NOT EXISTS projects
@@ -73,7 +69,6 @@ def init_db():
                 (id INTEGER PRIMARY KEY, user TEXT, action TEXT,
                 document_name TEXT, project_name TEXT, folder_name TEXT, timestamp TEXT)''')
             
-            # 2. Надежные миграции через PRAGMA
             def ensure_column(table_name, column_name, column_type):
                 cursor.execute(f"PRAGMA table_info({table_name})")
                 columns = [row[1] for row in cursor.fetchall()]
@@ -88,20 +83,13 @@ def init_db():
             ensure_column("activity_log", "project_name", "TEXT")
             ensure_column("activity_log", "folder_name", "TEXT")
             
-            # 3. Админ по умолчанию
             cursor.execute("SELECT id, password FROM users WHERE username='admin'")
             admin_user = cursor.fetchone()
             if not admin_user:
+                import bcrypt
                 hashed_password = bcrypt.hashpw('1234'.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
                 cursor.execute("INSERT INTO users (username, password, role) VALUES ('admin', ?, 'admin')", (hashed_password,))
-            else:
-                admin_id = admin_user[0]
-                stored_pwd = admin_user[1]
-                if stored_pwd and not str(stored_pwd).startswith('$2b$'):
-                    hashed_password = bcrypt.hashpw(str(stored_pwd).encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
-                    cursor.execute("UPDATE users SET password=? WHERE id=?", (hashed_password, admin_id))
             
-            # 4. Проект по умолчанию
             cursor.execute("SELECT id FROM projects WHERE name='Общий проект'")
             if not cursor.fetchone():
                 cursor.execute("INSERT INTO projects (name, color, created_at) VALUES ('Общий проект', '#667eea', ?)",
@@ -111,7 +99,6 @@ def init_db():
         except Exception as e:
             st.error(f"Критическая ошибка инициализации БД: {e}")
 
-# Инициализация при старте
 init_db()
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
@@ -155,16 +142,8 @@ def log_activity(action, document_name=None, project_name=None, folder_name=None
                 VALUES (?, ?, ?, ?, ?, ?)""",
                 (st.session_state.username, action, document_name, project_name, folder_name, datetime.now().isoformat()))
             conn.commit()
-    except sqlite3.OperationalError:
-        try:
-            with get_db() as conn:
-                cursor = conn.cursor()
-                cursor.execute("""INSERT INTO activity_log (user, action, document_name, timestamp)
-                    VALUES (?, ?, ?, ?)""",
-                    (st.session_state.username, action, document_name, datetime.now().isoformat()))
-                conn.commit()
-        except:
-            pass
+    except:
+        pass
             
 def get_folder_depth(folder_id):
     if folder_id is None:
@@ -374,6 +353,7 @@ def login():
                 stored_password = result[2]
                 user_role = result[3] if len(result) > 3 else 'viewer'
                 try:
+                    import bcrypt
                     if stored_password and bcrypt.checkpw(pwd.encode('utf-8'), str(stored_password).encode('utf-8')):
                         st.session_state.logged_in = True
                         st.session_state.username = user
@@ -501,6 +481,7 @@ def render_users_screen():
         
         if st.button("Создать пользователя", type="primary"):
             if new_username and new_password:
+                import bcrypt
                 with get_db() as conn:
                     cursor = conn.cursor()
                     hashed = bcrypt.hashpw(new_password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
@@ -663,7 +644,7 @@ def filter_documents(docs, search_query, filter_status, sort_by):
     return filtered
 
 # ==========================================
-# КАРТОЧКА ДОКУМЕНТА
+# КАРТОЧКА ДОКУМЕНТА (ОБНОВЛЕНА: ДОБАВЛЕНА ЗАГРУЗКА ВЕРСИИ)
 # ==========================================
 def render_document_card(doc, context_project_name, context_folder_name=None):
     doc_id = get_val(doc, 'id', 0)
@@ -695,12 +676,56 @@ def render_document_card(doc, context_project_name, context_folder_name=None):
         with meta_col2:
             st.markdown(f"**📊 Версий:** {doc_version}")
             st.markdown(f"**📌 Статус:** {status_cfg['icon']} {doc_status}")
+        
         st.markdown("---")
+        
+        # ==========================================
+        # НОВАЯ ФУНКЦИЯ: Загрузка новой версии
+        # ==========================================
+        st.markdown("##### 📤 Загрузить новую версию файла")
+        st.caption("Файл заменится на новый, но название, теги и описание документа сохранятся.")
+        with st.form(key=f"upload_ver_form_{doc_id}"):
+            new_file = st.file_uploader("Выберите файл новой версии", type=ALLOWED_EXTENSIONS, key=f"new_file_uploader_{doc_id}")
+            submit_new_ver = st.form_submit_button("📤 Загрузить новую версию", use_container_width=True, type="primary")
+            
+            if submit_new_ver:
+                if not new_file:
+                    st.error("Выберите файл для загрузки!")
+                else:
+                    with get_db() as conn:
+                        cursor = conn.cursor()
+                        # Определяем следующую версию
+                        cursor.execute("SELECT MAX(version_num) FROM versions WHERE document_id=?", (doc_id,))
+                        res = cursor.fetchone()
+                        max_ver = (res[0] if isinstance(res, tuple) else res['MAX(version_num)']) or 0
+                        new_ver = max_ver + 1
+                        
+                        # Сохраняем файл
+                        file_ext = new_file.name.split('.')[-1]
+                        unique_filename = f"{uuid.uuid4().hex}.{file_ext}"
+                        file_path = os.path.join(UPLOAD_DIR, unique_filename)
+                        with open(file_path, "wb") as f:
+                            f.write(new_file.getbuffer())
+                        
+                        # Записываем в БД (таблица documents не трогается, поэтому имя и теги сохраняются)
+                        cursor.execute(
+                            "INSERT INTO versions (document_id, version_num, file_path, uploaded_by, uploaded_at) VALUES (?, ?, ?, ?, ?)",
+                            (doc_id, new_ver, file_path, st.session_state.username, datetime.now().isoformat())
+                        )
+                        conn.commit()
+                    
+                    log_activity(f"загрузил версию {new_ver}", document_name=doc_name, project_name=context_project_name, folder_name=context_folder_name)
+                    st.success(f"✅ Версия {new_ver} успешно добавлена к документу '{doc_name}'!")
+                    st.rerun()
+        
+        st.markdown("---")
+        
         with get_db() as conn:
             cursor = conn.cursor()
             cursor.execute("""SELECT id, version_num, file_path, uploaded_by, uploaded_at
                               FROM versions WHERE document_id=? ORDER BY version_num DESC""", (doc_id,))
             versions = cursor.fetchall()
+            
         if versions:
             st.markdown("**📜 История версий:**")
             for ver in versions:
@@ -729,65 +754,61 @@ def render_document_card(doc, context_project_name, context_folder_name=None):
                             use_container_width=True
                         )
         st.markdown("---")
-    if st.session_state.role in ['admin', 'editor']:
-        act_col1, act_col2, act_col3 = st.columns(3)
-        with act_col1:
-            new_status = st.selectbox(
-                "Изменить статус",
-                options=list(STATUS_CONFIG.keys()),
-                index=list(STATUS_CONFIG.keys()).index(doc_status) if doc_status in STATUS_CONFIG else 0,
-                key=f"status_change_{doc_id}"
-            )
-            if new_status != doc_status:
-                if st.button("💾 Сохранить статус", key=f"save_status_{doc_id}", use_container_width=True):
+        
+        if st.session_state.role in ['admin', 'editor']:
+            act_col1, act_col2, act_col3 = st.columns(3)
+            with act_col1:
+                new_status = st.selectbox(
+                    "Изменить статус",
+                    options=list(STATUS_CONFIG.keys()),
+                    index=list(STATUS_CONFIG.keys()).index(doc_status) if doc_status in STATUS_CONFIG else 0,
+                    key=f"status_change_{doc_id}"
+                )
+                if new_status != doc_status:
+                    if st.button("💾 Сохранить статус", key=f"save_status_{doc_id}", use_container_width=True):
+                        with get_db() as conn:
+                            cursor = conn.cursor()
+                            cursor.execute("UPDATE documents SET status=? WHERE id=?", (new_status, doc_id))
+                            conn.commit()
+                        log_activity(f"изменил статус на '{new_status}'", document_name=doc_name,
+                                    project_name=context_project_name, folder_name=context_folder_name)
+                        st.success(f"Статус изменён на '{new_status}'")
+                        st.rerun()
+            with act_col2:
+                new_name = st.text_input("Новое название", value=doc_name, key=f"rename_{doc_id}")
+                if new_name != doc_name and new_name.strip():
+                    if st.button("✏️ Переименовать", key=f"rename_btn_{doc_id}", use_container_width=True):
+                        with get_db() as conn:
+                            cursor = conn.cursor()
+                            cursor.execute("UPDATE documents SET name=? WHERE id=?", (new_name.strip(), doc_id))
+                            conn.commit()
+                        log_activity("переименовал документ", document_name=f"{doc_name} → {new_name.strip()}",
+                                    project_name=context_project_name, folder_name=context_folder_name)
+                        st.success(f"Документ переименован в '{new_name.strip()}'")
+                        st.rerun()
+            with act_col3:
+                st.markdown("<br>", unsafe_allow_html=True)
+                if st.button(f"🗑️ Удалить документ", key=f"del_doc_{doc_id}", type="primary", use_container_width=True):
                     with get_db() as conn:
                         cursor = conn.cursor()
-                        cursor.execute("UPDATE documents SET status=? WHERE id=?", (new_status, doc_id))
+                        cursor.execute("SELECT file_path FROM versions WHERE document_id=?", (doc_id,))
+                        files = cursor.fetchall()
+                        for f in files:
+                            f_path = get_val(f, 'file_path', 0)
+                            if os.path.exists(f_path):
+                                os.remove(f_path)
+                        cursor.execute("DELETE FROM versions WHERE document_id=?", (doc_id,))
+                        cursor.execute("DELETE FROM documents WHERE id=?", (doc_id,))
                         conn.commit()
-                    log_activity(f"изменил статус на '{new_status}'", document_name=doc_name,
+                    log_activity("удалил документ", document_name=doc_name,
                                 project_name=context_project_name, folder_name=context_folder_name)
-                    get_all_tags.clear()
-                    get_all_projects.clear()
-                    st.success(f"Статус изменён на '{new_status}'")
+                    st.success(f"Документ '{doc_name}' удалён!")
                     st.rerun()
-        with act_col2:
-            new_name = st.text_input("Новое название", value=doc_name, key=f"rename_{doc_id}")
-            if new_name != doc_name and new_name.strip():
-                if st.button("✏️ Переименовать", key=f"rename_btn_{doc_id}", use_container_width=True):
-                    with get_db() as conn:
-                        cursor = conn.cursor()
-                        cursor.execute("UPDATE documents SET name=? WHERE id=?", (new_name.strip(), doc_id))
-                        conn.commit()
-                    log_activity("переименовал документ", document_name=f"{doc_name} → {new_name.strip()}",
-                                project_name=context_project_name, folder_name=context_folder_name)
-                    get_all_tags.clear()
-                    st.success(f"Документ переименован в '{new_name.strip()}'")
-                    st.rerun()
-        with act_col3:
-            st.markdown("<br>", unsafe_allow_html=True)
-            if st.button(f"🗑️ Удалить документ", key=f"del_doc_{doc_id}", type="primary", use_container_width=True):
-                with get_db() as conn:
-                    cursor = conn.cursor()
-                    cursor.execute("SELECT file_path FROM versions WHERE document_id=?", (doc_id,))
-                    files = cursor.fetchall()
-                    for f in files:
-                        f_path = get_val(f, 'file_path', 0)
-                        if os.path.exists(f_path):
-                            os.remove(f_path)
-                    cursor.execute("DELETE FROM versions WHERE document_id=?", (doc_id,))
-                    cursor.execute("DELETE FROM documents WHERE id=?", (doc_id,))
-                    conn.commit()
-                log_activity("удалил документ", document_name=doc_name,
-                            project_name=context_project_name, folder_name=context_folder_name)
-                get_all_tags.clear()
-                get_all_projects.clear()
-                st.success(f"Документ '{doc_name}' удалён!")
-                st.rerun()
-    else:
-        st.info("👁️ Только для просмотра")
+        else:
+            st.info("👁️ Только для просмотра")
 
 # ==========================================
-# ФОРМА ЗАГРУЗКИ
+# ФОРМА ЗАГРУЗКИ (НОВЫЙ ДОКУМЕНТ)
 # ==========================================
 def render_upload_form(project_id, folder_id, project_name, folder_name=None):
     with st.form(f"upload_form_{folder_id or 'root'}", clear_on_submit=True):
