@@ -826,7 +826,7 @@ def render_upload_form(project_id, folder_id, project_name, folder_name=None):
                                    (doc_id, new_ver, file_path, st.session_state.username, datetime.now().isoformat()))
                     st.success(f"✅ Добавлена версия {new_ver} документа '{doc_name}'")
                     log_activity("загрузил новую версию", document_name=doc_name, project_name=project_name, folder_name=folder_name)
-                 else:
+                else:
                     if folder_id:
                         cursor.execute("""INSERT INTO documents (project_id, folder_id, name, tags, description, status, created_by, created_at)
                                           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
