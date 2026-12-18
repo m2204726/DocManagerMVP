@@ -99,10 +99,12 @@ def init_db():
                           (datetime.now().isoformat(),))
         
         conn.commit()
+        
     except Exception as e:
         st.error(f"Критическая ошибка инициализации БД: {e}")
-    finally:
-        conn.close()
+    
+    # ВАЖНО: Блок finally с conn.close() УДАЛЕН. 
+    # Соединение должно оставаться открытым, так как оно закэшировано через @st.cache_resource.
 
 # Инициализируем БД и создаем директорию для загрузок
 init_db()
