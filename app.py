@@ -70,6 +70,9 @@ def init_db():
             "ALTER TABLE documents ADD COLUMN folder_id INTEGER",
             "ALTER TABLE documents ADD COLUMN description TEXT",
             "ALTER TABLE documents ADD COLUMN status TEXT DEFAULT 'Черновик'",
+            # ДОБАВЛЕНО: Миграции для таблицы логов активности
+            "ALTER TABLE activity_log ADD COLUMN project_name TEXT",
+            "ALTER TABLE activity_log ADD COLUMN folder_name TEXT",
         ]
         for migration in migrations:
             try:
@@ -77,20 +80,16 @@ def init_db():
             except sqlite3.OperationalError:
                 pass  # Колонка уже существует, это нормально
         
-        # 3. Создание или обновление админа (БЕЗ использования get_val)
+        # 3. Создание или обновление админа
         cursor.execute("SELECT id, password FROM users WHERE username='admin'")
         admin_user = cursor.fetchone()
         
         if not admin_user:
-            # Создаем нового админа с хешированным паролем
             hashed_password = bcrypt.hashpw('1234'.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
             cursor.execute("INSERT INTO users (username, password, role) VALUES ('admin', ?, 'admin')", (hashed_password,))
         else:
-            # Безопасное извлечение по индексам: [0]=id, [1]=password
             admin_id = admin_user[0]
             stored_pwd = admin_user[1]
-            
-            # Если пароль не выглядит как bcrypt-хеш, хешируем его
             if stored_pwd and not str(stored_pwd).startswith('$2b$'):
                 hashed_password = bcrypt.hashpw(str(stored_pwd).encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
                 cursor.execute("UPDATE users SET password=? WHERE id=?", (hashed_password, admin_id))
@@ -854,8 +853,9 @@ def render_upload_form(project_id, folder_id, project_name, folder_name=None):
                                           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                                        (project_id, folder_id, doc_name.strip(), tags, description, status, st.session_state.username, datetime.now().isoformat()))
                     else:
-                        cursor.execute("""INSERT INTO documents (project_id, folder_id, name, tags, description, status, created_by, created_at)
-                                          VALUES (?, NULL, ?, ?, ?, ?, ?, ?)""",
+                        # ИСПРАВЛЕНО: убран folder_id из списка колонок, чтобы количество значений (7) совпадало с количеством placeholders (7)
+                        cursor.execute("""INSERT INTO documents (project_id, name, tags, description, status, created_by, created_at)
+                                          VALUES (?, ?, ?, ?, ?, ?, ?)""",
                                        (project_id, doc_name.strip(), tags, description, status, st.session_state.username, datetime.now().isoformat()))
                     doc_id = cursor.lastrowid
                     cursor.execute("INSERT INTO versions (document_id, version_num, file_path, uploaded_by, uploaded_at) VALUES (?, ?, ?, ?, ?)",
