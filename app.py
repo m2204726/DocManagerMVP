@@ -1,5 +1,6 @@
 import os
 import sqlite3
+import bcrypt
 import csv
 import io
 import pandas as pd
@@ -7,11 +8,10 @@ import streamlit as st
 from collections import defaultdict
 from datetime import datetime
 import uuid
-import bcrypt
 
-# ==========================================
-# КОНФИГУРАЦИЯ
-# ==========================================
+==========================================
+КОНФИГУРАЦИЯ
+==========================================
 UPLOAD_DIR = "uploads"
 MAX_FOLDER_DEPTH = 5
 ALLOWED_EXTENSIONS = ['pdf', 'docx', 'xlsx', 'txt', 'png', 'jpg', 'jpeg', 'pptx', 'csv']
@@ -22,83 +22,97 @@ STATUS_CONFIG = {
     "Архив": {"icon": "📦", "color": "#6b7280"},
 }
 
-# ==========================================
-# БАЗА ДАННЫХ
-# ==========================================
+==========================================
+БАЗА ДАННЫХ
+==========================================
 DB_URL = os.getenv("DATABASE_URL")
-import streamlit as st
 
-@st.cache_resource
 def get_db():
-    """Кэшированное подключение к БД - создается один раз на сессию"""
-    if DB_URL and DB_URL.startswith("postgres"):
+    """Безопасное получение подключения к БД с корректной областью видимости"""
+    if DB_URL and str(DB_URL).startswith("postgres"):
         import psycopg2
         return psycopg2.connect(DB_URL)
     else:
+        # Для локальной разработки и Streamlit Cloud
         conn = sqlite3.connect("local_db.sqlite", check_same_thread=False)
         conn.row_factory = sqlite3.Row
         return conn
 
 def init_db():
+    """Инициализация структуры базы данных и миграций"""
     conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute('''CREATE TABLE IF NOT EXISTS users
-        (id INTEGER PRIMARY KEY, username TEXT UNIQUE, password TEXT, role TEXT)''')
-    cursor.execute('''CREATE TABLE IF NOT EXISTS projects
-        (id INTEGER PRIMARY KEY, name TEXT UNIQUE, color TEXT DEFAULT '#667eea', created_at TEXT)''')
-    cursor.execute('''CREATE TABLE IF NOT EXISTS folders
-        (id INTEGER PRIMARY KEY, project_id INTEGER, parent_folder_id INTEGER,
-         name TEXT, created_at TEXT, created_by TEXT)''')
-    cursor.execute('''CREATE TABLE IF NOT EXISTS documents
-        (id INTEGER PRIMARY KEY, project_id INTEGER, folder_id INTEGER,
-         name TEXT, tags TEXT, description TEXT, status TEXT DEFAULT 'Черновик',
-         created_by TEXT, created_at TEXT)''')
-    cursor.execute('''CREATE TABLE IF NOT EXISTS versions
-        (id INTEGER PRIMARY KEY, document_id INTEGER, version_num INTEGER,
-         file_path TEXT, uploaded_by TEXT, uploaded_at TEXT)''')
-    cursor.execute('''CREATE TABLE IF NOT EXISTS activity_log
-        (id INTEGER PRIMARY KEY, user TEXT, action TEXT,
-         document_name TEXT, project_name TEXT, folder_name TEXT, timestamp TEXT)''')
-    migrations = [
-        "ALTER TABLE projects ADD COLUMN color TEXT DEFAULT '#667eea'",
-        "ALTER TABLE projects ADD COLUMN created_at TEXT",
-        "ALTER TABLE documents ADD COLUMN folder_id INTEGER",
-        "ALTER TABLE documents ADD COLUMN description TEXT",
-        "ALTER TABLE documents ADD COLUMN status TEXT DEFAULT 'Черновик'",
-    ]
-    for migration in migrations:
-        try:
-            cursor.execute(migration)
-        except sqlite3.OperationalError:
-            pass
-    # Проверяем, существует ли админ
-    cursor.execute("SELECT id, password FROM users WHERE username='admin'")
-    admin_user = cursor.fetchone()
-
-    if not admin_user:
-        # Создаем нового админа с хешированным паролем
-        import bcrypt
-        hashed_password = bcrypt.hashpw('1234'.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
-        cursor.execute("INSERT INTO users (username, password, role) VALUES ('admin', ?, 'admin')", (hashed_password,))
-    else:
-        # Безопасное извлечение по индексу (работает и для sqlite3.Row, и для psycopg2 tuple)
-        admin_id = admin_user[0]
-        stored_pwd = admin_user[1]
+    try:
+        cursor = conn.cursor()
         
-        # Если пароль не выглядит как bcrypt-хеш (не начинается с $2b$), хешируем его
-        if stored_pwd and not str(stored_pwd).startswith('$2b$'):
-            import bcrypt
-            hashed_password = bcrypt.hashpw(str(stored_pwd).encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
-            cursor.execute("UPDATE users SET password=? WHERE id=?", (hashed_password, admin_id))
-    cursor.execute("SELECT id FROM projects WHERE name='Общий проект'")
-    if not cursor.fetchone():
-        cursor.execute("INSERT INTO projects (name, color, created_at) VALUES ('Общий проект', '#667eea', ?)",
-                       (datetime.now().isoformat(),))
-    conn.commit()
-    conn.close()
+        # 1. Создание основных таблиц
+        cursor.execute('''CREATE TABLE IF NOT EXISTS users
+            (id INTEGER PRIMARY KEY, username TEXT UNIQUE, password TEXT, role TEXT)''')
+        cursor.execute('''CREATE TABLE IF NOT EXISTS projects
+            (id INTEGER PRIMARY KEY, name TEXT UNIQUE, color TEXT DEFAULT '#667eea', created_at TEXT)''')
+        cursor.execute('''CREATE TABLE IF NOT EXISTS folders
+            (id INTEGER PRIMARY KEY, project_id INTEGER, parent_folder_id INTEGER,
+            name TEXT, created_at TEXT, created_by TEXT)''')
+        cursor.execute('''CREATE TABLE IF NOT EXISTS documents
+            (id INTEGER PRIMARY KEY, project_id INTEGER, folder_id INTEGER,
+            name TEXT, tags TEXT, description TEXT, status TEXT DEFAULT 'Черновик',
+            created_by TEXT, created_at TEXT)''')
+        cursor.execute('''CREATE TABLE IF NOT EXISTS versions
+            (id INTEGER PRIMARY KEY, document_id INTEGER, version_num INTEGER,
+            file_path TEXT, uploaded_by TEXT, uploaded_at TEXT)''')
+        cursor.execute('''CREATE TABLE IF NOT EXISTS activity_log
+            (id INTEGER PRIMARY KEY, user TEXT, action TEXT,
+            document_name TEXT, project_name TEXT, folder_name TEXT, timestamp TEXT)''')
+        
+        # 2. Миграции (добавление колонок, если их нет)
+        migrations = [
+            "ALTER TABLE projects ADD COLUMN color TEXT DEFAULT '#667eea'",
+            "ALTER TABLE projects ADD COLUMN created_at TEXT",
+            "ALTER TABLE documents ADD COLUMN folder_id INTEGER",
+            "ALTER TABLE documents ADD COLUMN description TEXT",
+            "ALTER TABLE documents ADD COLUMN status TEXT DEFAULT 'Черновик'",
+        ]
+        for migration in migrations:
+            try:
+                cursor.execute(migration)
+            except sqlite3.OperationalError:
+                pass  # Колонка уже существует, это нормально
+        
+        # 3. Создание или обновление админа (БЕЗ использования get_val)
+        cursor.execute("SELECT id, password FROM users WHERE username='admin'")
+        admin_user = cursor.fetchone()
+        
+        if not admin_user:
+            # Создаем нового админа с хешированным паролем
+            hashed_password = bcrypt.hashpw('1234'.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+            cursor.execute("INSERT INTO users (username, password, role) VALUES ('admin', ?, 'admin')", (hashed_password,))
+        else:
+            # Безопасное извлечение по индексам: [0]=id, [1]=password
+            admin_id = admin_user[0]
+            stored_pwd = admin_user[1]
+            
+            # Если пароль не выглядит как bcrypt-хеш, хешируем его
+            if stored_pwd and not str(stored_pwd).startswith('$2b$'):
+                hashed_password = bcrypt.hashpw(str(stored_pwd).encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+                cursor.execute("UPDATE users SET password=? WHERE id=?", (hashed_password, admin_id))
+        
+        # 4. Создание проекта по умолчанию
+        cursor.execute("SELECT id FROM projects WHERE name='Общий проект'")
+        if not cursor.fetchone():
+            cursor.execute("INSERT INTO projects (name, color, created_at) VALUES ('Общий проект', '#667eea', ?)",
+                          (datetime.now().isoformat(),))
+        
+        conn.commit()
+        
+    except Exception as e:
+        st.error(f"Критическая ошибка инициализации БД: {e}")
+        import traceback
+        st.code(traceback.format_exc())
+    finally:
+        conn.close()
 
-os.makedirs(UPLOAD_DIR, exist_ok=True)
+# Инициализируем БД и создаем директорию для загрузок
 init_db()
+os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 # ==========================================
 # СЕССИЯ
