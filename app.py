@@ -666,7 +666,7 @@ def render_document_card(doc, context_project_name, context_folder_name=None):
                         )
         st.markdown("---")
         if st.session_state.role in ['admin', 'editor']:
-        act_col1, act_col2, act_col3 = st.columns(3)
+            act_col1, act_col2, act_col3 = st.columns(3)
         with act_col1:
             new_status = st.selectbox(
                 "Изменить статус",
