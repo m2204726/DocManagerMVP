@@ -103,8 +103,6 @@ def init_db():
         conn.commit()
     except Exception as e:
         st.error(f"Критическая ошибка инициализации БД: {e}")
-    
-    # ВАЖНО: Мы НЕ делаем conn.close() здесь, потому что get_db() использует @st.cache_resource
 
 # Инициализация при старте
 init_db()
@@ -151,9 +149,7 @@ def log_activity(action, document_name=None, project_name=None, folder_name=None
             VALUES (?, ?, ?, ?, ?, ?)""",
             (st.session_state.username, action, document_name, project_name, folder_name, datetime.now().isoformat()))
         conn.commit()
-        conn.close()
     except sqlite3.OperationalError:
-        # Если схема несовместима - пробуем упрощенный формат
         try:
             conn = get_db()
             cursor = conn.cursor()
@@ -161,9 +157,8 @@ def log_activity(action, document_name=None, project_name=None, folder_name=None
                 VALUES (?, ?, ?, ?)""",
                 (st.session_state.username, action, document_name, datetime.now().isoformat()))
             conn.commit()
-            conn.close()
         except:
-            pass  # Игнорируем ошибки логирования
+            pass
             
 def get_folder_depth(folder_id):
     if folder_id is None:
@@ -180,7 +175,6 @@ def get_folder_depth(folder_id):
             depth += 1
         else:
             break
-    conn.close()
     return depth
 
 def get_ancestor_path(folder_id):
@@ -198,7 +192,6 @@ def get_ancestor_path(folder_id):
             current = res[0] if isinstance(res, tuple) else res['parent_folder_id']
         else:
             break
-    conn.close()
     return path
 
 def get_breadcrumb_chain(folder_id):
@@ -219,7 +212,6 @@ def get_breadcrumb_chain(folder_id):
             current = pid
         else:
             break
-    conn.close()
     chain.reverse()
     return chain
 
@@ -251,15 +243,12 @@ def get_all_tags(project_id, folder_id=None):
     conn = get_db()
     cursor = conn.cursor()
     if folder_id:
-        # Убрано условие AND deleted_at IS NULL
         cursor.execute("SELECT tags FROM documents WHERE project_id=? AND folder_id=? AND tags IS NOT NULL AND tags != ''",
                       (project_id, folder_id))
     else:
-        # Убрано условие AND deleted_at IS NULL
         cursor.execute("SELECT tags FROM documents WHERE project_id=? AND tags IS NOT NULL AND tags != ''",
                       (project_id,))
     rows = cursor.fetchall()
-    conn.close()
     
     tags_set = set()
     for row in rows:
@@ -290,7 +279,6 @@ def get_all_projects():
             ORDER BY last_update DESC
         """)
         rows = cursor.fetchall()
-        # Преобразуем sqlite3.Row в словари для корректной сериализации
         result = []
         for row in rows:
             if hasattr(row, 'keys'):
@@ -301,8 +289,6 @@ def get_all_projects():
     except sqlite3.OperationalError as e:
         st.error(f"Ошибка запроса проектов: {e}")
         return []
-    finally:
-        conn.close()
 
 # ==========================================
 # ГЛОБАЛЬНЫЕ СТИЛИ
@@ -376,10 +362,8 @@ def login():
         if st.button("Войти", use_container_width=True, type="primary"):
             conn = get_db()
             cursor = conn.cursor()
-            # Запрашиваем явно нужные поля, включая role
             cursor.execute("SELECT id, username, password, role FROM users WHERE username=?", (user,))
             result = cursor.fetchone()
-            conn.close()
 
             if result:
                 stored_password = result[2]
@@ -399,6 +383,7 @@ def login():
                 
         st.markdown("---")
         st.caption("Демо-доступ: admin / 1234")
+
 # ==========================================
 # SIDEBAR
 # ==========================================
@@ -431,7 +416,6 @@ def render_sidebar():
             st.session_state.sidebar_last_project = project_id
         cursor.execute("SELECT id, name, parent_folder_id FROM folders WHERE project_id=? ORDER BY name", (project_id,))
         all_folders = cursor.fetchall()
-        conn.close()
         children_map = defaultdict(list)
         for f in all_folders:
             fid = get_val(f, 'id', 0)
@@ -499,7 +483,6 @@ def render_users_screen():
     
     st.markdown("## 👥 Управление пользователями")
     
-    # Форма создания пользователя
     with st.expander("➕ Создать нового пользователя", expanded=False):
         col1, col2, col3 = st.columns(3)
         with col1:
@@ -521,15 +504,12 @@ def render_users_screen():
                     st.success(f"Пользователь {new_username} создан!")
                 except sqlite3.IntegrityError:
                     st.error("Пользователь с таким логином уже существует")
-                conn.close()
                 st.rerun()
     
-    # Список пользователей
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT id, username, role FROM users ORDER BY username")
     users = cursor.fetchall()
-    conn.close()
     
     for user in users:
         user_id = get_val(user, 'id', 0)
@@ -542,13 +522,12 @@ def render_users_screen():
         with col2:
             st.markdown(f"_{role}_")
         with col3:
-            if username != 'admin':  # Нельзя удалить главного админа
+            if username != 'admin':
                 if st.button("🗑️ Удалить", key=f"del_user_{user_id}"):
                     conn = get_db()
                     cursor = conn.cursor()
                     cursor.execute("DELETE FROM users WHERE id=?", (user_id,))
                     conn.commit()
-                    conn.close()
                     st.rerun()
         with col4:
             new_role = st.selectbox("Роль", ["viewer", "editor", "admin"], 
@@ -560,7 +539,6 @@ def render_users_screen():
                     cursor = conn.cursor()
                     cursor.execute("UPDATE users SET role=? WHERE id=?", (new_role, user_id))
                     conn.commit()
-                    conn.close()
                     st.rerun()
 
 # ==========================================
@@ -716,7 +694,6 @@ def render_document_card(doc, context_project_name, context_folder_name=None):
         cursor.execute("""SELECT id, version_num, file_path, uploaded_by, uploaded_at
                           FROM versions WHERE document_id=? ORDER BY version_num DESC""", (doc_id,))
         versions = cursor.fetchall()
-        conn.close()
         if versions:
             st.markdown("**📜 История версий:**")
             for ver in versions:
@@ -762,7 +739,6 @@ def render_document_card(doc, context_project_name, context_folder_name=None):
                     conn.commit()
                     log_activity(f"изменил статус на '{new_status}'", document_name=doc_name,
                                 project_name=context_project_name, folder_name=context_folder_name)
-                    conn.close()
                     get_all_tags.clear()
                     get_all_projects.clear()
                     st.success(f"Статус изменён на '{new_status}'")
@@ -777,9 +753,8 @@ def render_document_card(doc, context_project_name, context_folder_name=None):
                     conn.commit()
                     log_activity("переименовал документ", document_name=f"{doc_name} → {new_name.strip()}",
                                 project_name=context_project_name, folder_name=context_folder_name)
-                    conn.close()
-                    st.success(f"Документ переименован в '{new_name.strip()}'")
                     get_all_tags.clear()
+                    st.success(f"Документ переименован в '{new_name.strip()}'")
                     st.rerun()
         with act_col3:
             st.markdown("<br>", unsafe_allow_html=True)
@@ -797,7 +772,6 @@ def render_document_card(doc, context_project_name, context_folder_name=None):
                 conn.commit()
                 log_activity("удалил документ", document_name=doc_name,
                             project_name=context_project_name, folder_name=context_folder_name)
-                conn.close()
                 get_all_tags.clear()
                 get_all_projects.clear()
                 st.success(f"Документ '{doc_name}' удалён!")
@@ -855,7 +829,6 @@ def render_upload_form(project_id, folder_id, project_name, folder_name=None):
                                           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                                        (project_id, folder_id, doc_name.strip(), tags, description, status, st.session_state.username, datetime.now().isoformat()))
                     else:
-                        # ИСПРАВЛЕНО: убран folder_id из списка колонок, чтобы количество значений (7) совпадало с количеством знаков '?' (7)
                         cursor.execute("""INSERT INTO documents (project_id, name, tags, description, status, created_by, created_at)
                                           VALUES (?, ?, ?, ?, ?, ?, ?)""",
                                        (project_id, doc_name.strip(), tags, description, status, st.session_state.username, datetime.now().isoformat()))
@@ -866,8 +839,6 @@ def render_upload_form(project_id, folder_id, project_name, folder_name=None):
                     st.success(f"✅ Документ '{doc_name.strip()}' создан!")
                     log_activity("загрузил документ", document_name=doc_name.strip(), project_name=project_name, folder_name=folder_name)
                 conn.commit()
-                conn.close()
-                # Очищаем кэши перед перезапуском
                 get_all_tags.clear()
                 get_all_projects.clear()
                 st.session_state.show_upload_form = False
@@ -877,9 +848,7 @@ def render_upload_form(project_id, folder_id, project_name, folder_name=None):
 # ЗАГРУЗКА ПО КНОПКЕ
 # ==========================================
 def render_upload_section(project_id, folder_id, project_name, folder_name=None):
-    """Кнопка 'Загрузить документ' + раскрывающаяся по ней форма загрузки"""
     context = f"{project_id}_{folder_id if folder_id else 'root'}"
-    # При смене проекта/папки форма снова свёрнута
     if st.session_state.upload_form_context != context:
         st.session_state.upload_form_context = context
         st.session_state.show_upload_form = False
@@ -921,7 +890,6 @@ def render_main_screen():
                                    (new_proj_name.strip(), proj_color, datetime.now().isoformat()))
                     conn.commit()
                     log_activity("создал проект", project_name=new_proj_name.strip())
-                    conn.close()
                     get_all_projects.clear()
                     st.success(f"✅ Проект '{new_proj_name.strip()}' создан!")
                     st.rerun()
@@ -930,7 +898,6 @@ def render_main_screen():
                 
     st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
     
-    # 1. Сначала получаем общую статистику для верхних метрик
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT COUNT(*) FROM projects")
@@ -941,7 +908,6 @@ def render_main_screen():
     total_folders = cursor.fetchone()[0]
     cursor.execute("SELECT COUNT(*) FROM versions")
     total_versions = cursor.fetchone()[0]
-    conn.close()
 
     mcol1, mcol2, mcol3, mcol4 = st.columns(4)
     with mcol1:
@@ -955,7 +921,6 @@ def render_main_screen():
         
     st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
     
-    # 2. Затем получаем список проектов через нашу исправленную кэшированную функцию
     projects = get_all_projects()
     
     if projects:
@@ -1003,7 +968,6 @@ def render_main_screen():
                                 cursor.execute("UPDATE projects SET name=?, color=? WHERE id=?", (new_name.strip(), new_color, proj_id))
                                 conn.commit()
                                 log_activity("обновил проект", project_name=new_name.strip())
-                                conn.close()
                                 st.success("Проект обновлён!")
                                 st.rerun()
                     if st.button(f"🗑️ Удалить проект '{proj_name}'", key=f"del_proj_{proj_id}", type="primary"):
@@ -1021,7 +985,6 @@ def render_main_screen():
                         cursor.execute("DELETE FROM projects WHERE id=?", (proj_id,))
                         conn.commit()
                         log_activity("удалил проект", project_name=proj_name)
-                        conn.close()
                         get_all_projects.clear()
                         get_all_tags.clear()
                         st.success(f"Проект '{proj_name}' удалён!")
@@ -1036,7 +999,6 @@ def render_main_screen():
     cursor.execute("""SELECT user, action, document_name, project_name, folder_name, timestamp
                       FROM activity_log ORDER BY timestamp DESC LIMIT 15""")
     activities = cursor.fetchall()
-    conn.close()
     if activities:
         for act in activities:
             user = get_val(act, 'user', 0)
@@ -1062,7 +1024,6 @@ def render_project_screen():
     cursor = conn.cursor()
     cursor.execute("SELECT name, color FROM projects WHERE id=?", (st.session_state.current_project_id,))
     project = cursor.fetchone()
-    conn.close()
     if not project:
         st.error("Проект не найден")
         st.session_state.current_view = "main"
@@ -1089,7 +1050,6 @@ def render_project_screen():
                       JOIN documents d ON v.document_id=d.id WHERE d.project_id=?""",
                    (st.session_state.current_project_id,))
     ver_count = cursor.fetchone()[0]
-    conn.close()
     pm1, pm2, pm3 = st.columns(3)
     with pm1:
         st.metric("📂 Папок", folder_count)
@@ -1098,7 +1058,6 @@ def render_project_screen():
     with pm3:
         st.metric("📊 Версий", ver_count)
     st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
-    # Кнопки действий в одну строку
     col_action1, col_action2 = st.columns(2)
     with col_action1:
         with st.expander("➕ Создать папку", expanded=False):
@@ -1111,13 +1070,11 @@ def render_project_screen():
                                    (st.session_state.current_project_id, new_folder_name.strip(), datetime.now().isoformat(), st.session_state.username))
                     conn.commit()
                     log_activity("создал папку", project_name=proj_name, folder_name=new_folder_name.strip())
-                    conn.close()
                     get_all_projects.clear()
                     st.success(f"✅ Папка '{new_folder_name.strip()}' создана!")
                     st.rerun()
     with col_action2:
         render_upload_section(st.session_state.current_project_id, None, proj_name, None)
-    # Корневые папки
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("""SELECT f.id, f.name,
@@ -1126,7 +1083,6 @@ def render_project_screen():
                       FROM folders f WHERE f.project_id=? AND f.parent_folder_id IS NULL ORDER BY name""",
                    (st.session_state.current_project_id,))
     folders = cursor.fetchall()
-    conn.close()
     if folders:
         st.subheader("📂 Папки")
         cols = st.columns(3)
@@ -1161,7 +1117,6 @@ def render_project_screen():
                       WHERE d.project_id=? AND d.folder_id IS NULL
                       GROUP BY d.id""", (st.session_state.current_project_id,))
     docs = cursor.fetchall()
-    conn.close()
     filtered_docs = filter_documents(docs, st.session_state.search_query, st.session_state.filter_status, st.session_state.sort_by)
     if filtered_docs:
         st.caption(f"Найдено документов: {len(filtered_docs)}")
@@ -1193,7 +1148,6 @@ def render_folder_screen():
     project = cursor.fetchone()
     proj_name = get_val(project, 'name', 0)
     proj_color = get_val(project, 'color', 1)
-    conn.close()
     st.markdown(f"""
     <div style="background: linear-gradient(135deg, {proj_color} 0%, {proj_color}cc 100%);
                 padding: 24px; border-radius: 12px; color: white; margin-bottom: 20px;
@@ -1209,7 +1163,6 @@ def render_folder_screen():
     sub_count = cursor.fetchone()[0]
     cursor.execute("SELECT COUNT(*) FROM documents WHERE folder_id=?", (st.session_state.current_folder_id,))
     doc_count = cursor.fetchone()[0]
-    conn.close()
     fm1, fm2 = st.columns(2)
     with fm1:
         st.metric("📂 Подпапок", sub_count)
@@ -1228,7 +1181,6 @@ def render_folder_screen():
                     conn.commit()
                     log_activity("переименовал папку", project_name=proj_name,
                                 folder_name=f"{folder_name} → {new_folder_name.strip()}")
-                    conn.close()
                     st.success(f"Папка переименована в '{new_folder_name.strip()}'")
                     st.rerun()
         with uc2:
@@ -1257,7 +1209,6 @@ def render_folder_screen():
                 delete_subfolders(st.session_state.current_folder_id)
                 conn.commit()
                 log_activity("удалил папку", project_name=proj_name, folder_name=folder_name)
-                conn.close()
                 st.session_state.current_view = "project"
                 st.session_state.current_project_id = project_id
                 st.session_state.current_folder_id = None
@@ -1265,7 +1216,6 @@ def render_folder_screen():
                 get_all_tags.clear()
                 st.success(f"Папка '{folder_name}' удалена!")
                 st.rerun()
-    # Кнопки действий в одну строку
     current_depth = get_folder_depth(st.session_state.current_folder_id)
     if current_depth < MAX_FOLDER_DEPTH:
         col_action1, col_action2 = st.columns(2)
@@ -1281,7 +1231,6 @@ def render_folder_screen():
                                         datetime.now().isoformat(), st.session_state.username))
                         conn.commit()
                         log_activity("создал папку", project_name=proj_name, folder_name=new_subfolder_name.strip())
-                        conn.close()
                         get_all_projects.clear()
                         st.success(f"✅ Папка '{new_subfolder_name.strip()}' создана!")
                         st.rerun()
@@ -1290,7 +1239,6 @@ def render_folder_screen():
     else:
         st.warning(f"⚠️ Достигнут максимальный уровень вложенности папок ({MAX_FOLDER_DEPTH})")
         render_upload_section(project_id, st.session_state.current_folder_id, proj_name, folder_name)
-    # Подпапки
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("""SELECT f.id, f.name,
@@ -1299,7 +1247,6 @@ def render_folder_screen():
                       FROM folders f WHERE f.parent_folder_id=? ORDER BY name""",
                    (st.session_state.current_folder_id,))
     subfolders = cursor.fetchall()
-    conn.close()
     if subfolders:
         st.subheader("📂 Подпапки")
         cols = st.columns(3)
@@ -1334,7 +1281,6 @@ def render_folder_screen():
                       WHERE d.folder_id=?
                       GROUP BY d.id""", (st.session_state.current_folder_id,))
     docs = cursor.fetchall()
-    conn.close()
     filtered_docs = filter_documents(docs, st.session_state.search_query, st.session_state.filter_status, st.session_state.sort_by)
     if filtered_docs:
         st.caption(f"Найдено документов: {len(filtered_docs)}")
@@ -1364,7 +1310,6 @@ def render_stats_screen():
     active_users = cursor.fetchone()[0]
     cursor.execute("SELECT status, COUNT(*) FROM documents GROUP BY status")
     status_counts = cursor.fetchall()
-    conn.close()
     m1, m2, m3, m4, m5 = st.columns(5)
     with m1:
         st.metric("📁 Проектов", total_projects)
@@ -1411,7 +1356,6 @@ def render_stats_screen():
             LIMIT 5
         """)
         top_projects = cursor.fetchall()
-        conn.close()
         if top_projects:
             max_docs = max(get_val(tp, 'doc_count', 2) for tp in top_projects) or 1
             for tp in top_projects:
@@ -1447,7 +1391,6 @@ def render_stats_screen():
             ORDER BY p.name, f.name, d.name
         """)
         rows = cursor.fetchall()
-        conn.close()
         output = io.StringIO()
         writer = csv.writer(output)
         writer.writerow(["Проект", "Папка", "Документ", "Статус", "Теги", "Описание",
@@ -1468,7 +1411,6 @@ def render_stats_screen():
     cursor.execute("""SELECT user, action, document_name, project_name, folder_name, timestamp
                       FROM activity_log ORDER BY timestamp DESC LIMIT 30""")
     activities = cursor.fetchall()
-    conn.close()
     if activities:
         for act in activities:
             user = get_val(act, 'user', 0)
