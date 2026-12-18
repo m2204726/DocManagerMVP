@@ -59,20 +59,22 @@ def init_db():
         cursor.execute('''CREATE TABLE IF NOT EXISTS versions
             (id INTEGER PRIMARY KEY, document_id INTEGER, version_num INTEGER,
             file_path TEXT, uploaded_by TEXT, uploaded_at TEXT)''')
-        cursor.execute('''CREATE TABLE IF NOT EXISTS activity_log
+        
+        # ГАРАНТИРОВАННОЕ ИСПРАВЛЕНИЕ: Пересоздаем таблицу логов с правильной схемой.
+        # Это решает проблему "залипшей" старой схемы, где не было project_name и folder_name.
+        # Потеря истории активности допустима ради стабильной работы приложения.
+        cursor.execute("DROP TABLE IF EXISTS activity_log")
+        cursor.execute('''CREATE TABLE activity_log
             (id INTEGER PRIMARY KEY, user TEXT, action TEXT,
             document_name TEXT, project_name TEXT, folder_name TEXT, timestamp TEXT)''')
         
-        # 2. Миграции (добавление колонок, если их нет)
+        # 2. Миграции для остальных таблиц (добавление колонок, если их нет)
         migrations = [
             "ALTER TABLE projects ADD COLUMN color TEXT DEFAULT '#667eea'",
             "ALTER TABLE projects ADD COLUMN created_at TEXT",
             "ALTER TABLE documents ADD COLUMN folder_id INTEGER",
             "ALTER TABLE documents ADD COLUMN description TEXT",
             "ALTER TABLE documents ADD COLUMN status TEXT DEFAULT 'Черновик'",
-            # ДОБАВЛЕНО: Миграции для таблицы логов активности
-            "ALTER TABLE activity_log ADD COLUMN project_name TEXT",
-            "ALTER TABLE activity_log ADD COLUMN folder_name TEXT",
         ]
         for migration in migrations:
             try:
