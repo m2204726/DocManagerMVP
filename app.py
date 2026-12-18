@@ -238,14 +238,15 @@ def get_file_icon(filename):
 
 @st.cache_data(ttl=60, show_spinner=False)
 def get_all_tags(project_id, folder_id=None):
-    """Кэшируется на 60 секунд. При изменении тегов - очистится через clear()"""
     conn = get_db()
     cursor = conn.cursor()
     if folder_id:
-        cursor.execute("SELECT tags FROM documents WHERE project_id=? AND folder_id=? AND tags IS NOT NULL AND tags != '' AND deleted_at IS NULL",
+        # Убрано условие AND deleted_at IS NULL
+        cursor.execute("SELECT tags FROM documents WHERE project_id=? AND folder_id=? AND tags IS NOT NULL AND tags != ''",
                       (project_id, folder_id))
     else:
-        cursor.execute("SELECT tags FROM documents WHERE project_id=? AND tags IS NOT NULL AND tags != '' AND deleted_at IS NULL",
+        # Убрано условие AND deleted_at IS NULL
+        cursor.execute("SELECT tags FROM documents WHERE project_id=? AND tags IS NOT NULL AND tags != ''",
                       (project_id,))
     rows = cursor.fetchall()
     conn.close()
