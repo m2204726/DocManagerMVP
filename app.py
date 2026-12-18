@@ -77,16 +77,18 @@ def init_db():
 
     if not admin_user:
         # Создаем нового админа с хешированным паролем
+        import bcrypt
         hashed_password = bcrypt.hashpw('1234'.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
         cursor.execute("INSERT INTO users (username, password, role) VALUES ('admin', ?, 'admin')", (hashed_password,))
     else:
-        # Админ существует - проверяем, захеширован ли пароль
-        admin_id = get_val(admin_user, 'id', 0)
-        stored_pwd = get_val(admin_user, 'password', 1)
-    
+        # Безопасное извлечение по индексу (работает и для sqlite3.Row, и для psycopg2 tuple)
+        admin_id = admin_user[0]
+        stored_pwd = admin_user[1]
+        
         # Если пароль не выглядит как bcrypt-хеш (не начинается с $2b$), хешируем его
-        if stored_pwd and not stored_pwd.startswith('$2b$'):
-            hashed_password = bcrypt.hashpw(stored_pwd.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+        if stored_pwd and not str(stored_pwd).startswith('$2b$'):
+            import bcrypt
+            hashed_password = bcrypt.hashpw(str(stored_pwd).encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
             cursor.execute("UPDATE users SET password=? WHERE id=?", (hashed_password, admin_id))
     cursor.execute("SELECT id FROM projects WHERE name='Общий проект'")
     if not cursor.fetchone():
@@ -325,6 +327,7 @@ def login():
     .login-wrapper { max-width: 420px; margin: 80px auto; padding: 40px; background: white; border-radius: 16px; box-shadow: 0 4px 24px rgba(0,0,0,0.08); }
     </style>
     """, unsafe_allow_html=True)
+    
     col1, col2, col3 = st.columns([1, 2, 1])
     with col2:
         st.markdown("## 📁 DocManager")
@@ -333,44 +336,39 @@ def login():
         st.markdown("#### Вход в систему")
         user = st.text_input("Логин", placeholder="admin")
         pwd = st.text_input("Пароль", type="password", placeholder="••••")
+        
         if st.button("Войти", use_container_width=True, type="primary"):
             conn = get_db()
             cursor = conn.cursor()
-            cursor.execute("SELECT * FROM users WHERE username=?", (user,))
+            # Запрашиваем явно нужные поля, включая role
+            cursor.execute("SELECT id, username, password, role FROM users WHERE username=?", (user,))
             result = cursor.fetchone()
+            conn.close()
+            
             if result:
-                stored_password = get_val(result, 'password', 2)
+                # Безопасное извлечение по индексам: 0=id, 1=username, 2=password, 3=role
+                stored_password = result[2]
+                user_role = result[3] if len(result) > 3 else 'viewer'
+                
                 try:
-                    if stored_password and bcrypt.checkpw(pwd.encode('utf-8'), stored_password.encode('utf-8')):
+                    import bcrypt
+                    # Проверяем пароль, предварительно преобразовав его в строку
+                    if stored_password and bcrypt.checkpw(pwd.encode('utf-8'), str(stored_password).encode('utf-8')):
                         st.session_state.logged_in = True
                         st.session_state.username = user
-                        st.session_state.role = get_val(result, 'role', 3)
+                        st.session_state.role = user_role # Сохраняем роль в сессию
                         st.rerun()
                     else:
                         st.error("Неверный логин или пароль")
                 except (ValueError, AttributeError) as e:
-                    # Если хеш некорректный (старый пароль в открытом виде)
-                    st.error("Ошибка аутентификации. Обратитесь к администратору.")
+                    # Защита от падения, если хеш в БД поврежден
+                    st.error("Ошибка аутентификации базы данных. Обратитесь к администратору.")
                     print(f"Auth error: {e}")
-                    # Успешный вход
-                    st.session_state.logged_in = True
-                    st.session_state.username = user
-                    st.session_state.role = get_val(result, 'role', 3)  # Добавь это
-                    st.rerun()
-                else:
-                    st.error("Неверный логин или пароль")
             else:
                 st.error("Неверный логин или пароль")
-            conn.close()
-            if result:
-                st.session_state.logged_in = True
-                st.session_state.username = user
-                st.rerun()
-            else:
-                st.error("Неверный логин или пароль")
+                
         st.markdown("---")
-        st.caption("Демо-доступ: **admin** / **1234**")
-
+        st.caption("Демо-доступ: <strong>admin</strong> / <strong>1234</strong>")
 # ==========================================
 # SIDEBAR
 # ==========================================
