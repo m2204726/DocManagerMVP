@@ -23,13 +23,12 @@ STATUS_CONFIG = {
 }
 
 # ==========================================
-# БАЗА ДАННЫХ (НАДЕЖНЫЙ КОНТЕКСТНЫЙ МЕНЕДЖЕР)
+# БАЗА ДАННЫХ
 # ==========================================
 DB_URL = os.getenv("DATABASE_URL")
 
 @contextmanager
 def get_db():
-    """Создает новое подключение к БД и гарантированно закрывает его после использования."""
     if DB_URL and str(DB_URL).startswith("postgres"):
         import psycopg2
         conn = psycopg2.connect(DB_URL)
@@ -47,7 +46,6 @@ def get_db():
             conn.close()
 
 def init_db():
-    """Инициализация БД при старте"""
     with get_db() as conn:
         cursor = conn.cursor()
         try:
@@ -89,6 +87,13 @@ def init_db():
                 import bcrypt
                 hashed_password = bcrypt.hashpw('1234'.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
                 cursor.execute("INSERT INTO users (username, password, role) VALUES ('admin', ?, 'admin')", (hashed_password,))
+            else:
+                admin_id = admin_user[0]
+                stored_pwd = admin_user[1]
+                if stored_pwd and not str(stored_pwd).startswith('$2b$'):
+                    import bcrypt
+                    hashed_password = bcrypt.hashpw(str(stored_pwd).encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+                    cursor.execute("UPDATE users SET password=? WHERE id=?", (hashed_password, admin_id))
             
             cursor.execute("SELECT id FROM projects WHERE name='Общий проект'")
             if not cursor.fetchone():
@@ -644,7 +649,7 @@ def filter_documents(docs, search_query, filter_status, sort_by):
     return filtered
 
 # ==========================================
-# КАРТОЧКА ДОКУМЕНТА (ОБНОВЛЕНА: ДОБАВЛЕНА ЗАГРУЗКА ВЕРСИИ)
+# КАРТОЧКА ДОКУМЕНТА (с вложенным expander для загрузки версии)
 # ==========================================
 def render_document_card(doc, context_project_name, context_folder_name=None):
     doc_id = get_val(doc, 'id', 0)
@@ -680,46 +685,58 @@ def render_document_card(doc, context_project_name, context_folder_name=None):
         st.markdown("---")
         
         # ==========================================
-        # НОВАЯ ФУНКЦИЯ: Загрузка новой версии
+        # ВЛОЖЕННОЕ ВЫПАДАЮЩЕЕ МЕНЮ: Загрузка новой версии
         # ==========================================
-        st.markdown("##### 📤 Загрузить новую версию файла")
-        st.caption("Файл заменится на новый, но название, теги и описание документа сохранятся.")
-        with st.form(key=f"upload_ver_form_{doc_id}"):
-            new_file = st.file_uploader("Выберите файл новой версии", type=ALLOWED_EXTENSIONS, key=f"new_file_uploader_{doc_id}")
-            submit_new_ver = st.form_submit_button("📤 Загрузить новую версию", use_container_width=True, type="primary")
-            
-            if submit_new_ver:
-                if not new_file:
-                    st.error("Выберите файл для загрузки!")
-                else:
-                    with get_db() as conn:
-                        cursor = conn.cursor()
-                        # Определяем следующую версию
-                        cursor.execute("SELECT MAX(version_num) FROM versions WHERE document_id=?", (doc_id,))
-                        res = cursor.fetchone()
-                        max_ver = (res[0] if isinstance(res, tuple) else res['MAX(version_num)']) or 0
-                        new_ver = max_ver + 1
+        with st.expander("📤 **Загрузить новую версию**", expanded=False):
+            st.caption("Название, теги и описание документа сохранятся. Изменится только файл.")
+            with st.form(key=f"upload_ver_form_{doc_id}"):
+                new_file = st.file_uploader(
+                    "Выберите файл новой версии",
+                    type=ALLOWED_EXTENSIONS,
+                    key=f"new_file_uploader_{doc_id}",
+                    label_visibility="collapsed"
+                )
+                submit_new_ver = st.form_submit_button(
+                    "📤 Загрузить новую версию",
+                    use_container_width=True,
+                    type="primary"
+                )
+                
+                if submit_new_ver:
+                    if not new_file:
+                        st.error("Выберите файл для загрузки!")
+                    else:
+                        with get_db() as conn:
+                            cursor = conn.cursor()
+                            cursor.execute("SELECT MAX(version_num) FROM versions WHERE document_id=?", (doc_id,))
+                            res = cursor.fetchone()
+                            max_ver = (res[0] if isinstance(res, tuple) else res['MAX(version_num)']) or 0
+                            new_ver = max_ver + 1
+                            
+                            file_ext = new_file.name.split('.')[-1]
+                            unique_filename = f"{uuid.uuid4().hex}.{file_ext}"
+                            file_path = os.path.join(UPLOAD_DIR, unique_filename)
+                            with open(file_path, "wb") as f:
+                                f.write(new_file.getbuffer())
+                            
+                            cursor.execute(
+                                "INSERT INTO versions (document_id, version_num, file_path, uploaded_by, uploaded_at) VALUES (?, ?, ?, ?, ?)",
+                                (doc_id, new_ver, file_path, st.session_state.username, datetime.now().isoformat())
+                            )
+                            conn.commit()
                         
-                        # Сохраняем файл
-                        file_ext = new_file.name.split('.')[-1]
-                        unique_filename = f"{uuid.uuid4().hex}.{file_ext}"
-                        file_path = os.path.join(UPLOAD_DIR, unique_filename)
-                        with open(file_path, "wb") as f:
-                            f.write(new_file.getbuffer())
-                        
-                        # Записываем в БД (таблица documents не трогается, поэтому имя и теги сохраняются)
-                        cursor.execute(
-                            "INSERT INTO versions (document_id, version_num, file_path, uploaded_by, uploaded_at) VALUES (?, ?, ?, ?, ?)",
-                            (doc_id, new_ver, file_path, st.session_state.username, datetime.now().isoformat())
+                        log_activity(
+                            f"загрузил версию {new_ver}",
+                            document_name=doc_name,
+                            project_name=context_project_name,
+                            folder_name=context_folder_name
                         )
-                        conn.commit()
-                    
-                    log_activity(f"загрузил версию {new_ver}", document_name=doc_name, project_name=context_project_name, folder_name=context_folder_name)
-                    st.success(f"✅ Версия {new_ver} успешно добавлена к документу '{doc_name}'!")
-                    st.rerun()
+                        st.success(f"✅ Версия {new_ver} успешно добавлена!")
+                        st.rerun()
         
         st.markdown("---")
         
+        # История версий
         with get_db() as conn:
             cursor = conn.cursor()
             cursor.execute("""SELECT id, version_num, file_path, uploaded_by, uploaded_at
