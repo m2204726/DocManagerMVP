@@ -262,25 +262,29 @@ def get_all_tags(project_id, folder_id=None):
 
 @st.cache_data(ttl=30, show_spinner=False)
 def get_all_projects():
-    """Список всех проектов с кэшированием на 30 секунд"""
+    """Безопасное получение списка проектов, соответствующее текущей схеме БД"""
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute("""
-        SELECT p.id, p.name, p.color, p.created_at,
-        COUNT(DISTINCT d.id) as doc_count,
-        COUNT(DISTINCT f.id) as folder_count,
-        MAX(v.uploaded_at) as last_update
-        FROM projects p
-        LEFT JOIN documents d ON p.id = d.project_id
-        LEFT JOIN folders f ON p.id = f.project_id
-        LEFT JOIN versions v ON d.id = v.document_id
-        WHERE p.deleted_at IS NULL
-        GROUP BY p.id
-        ORDER BY last_update DESC
-    """)
-    result = cursor.fetchall()
-    conn.close()
-    return result
+    try:
+        cursor.execute("""
+            SELECT p.id, p.name, p.color, p.created_at,
+                   COUNT(DISTINCT d.id) as doc_count,
+                   COUNT(DISTINCT f.id) as folder_count,
+                   MAX(v.uploaded_at) as last_update
+            FROM projects p
+            LEFT JOIN documents d ON p.id = d.project_id
+            LEFT JOIN folders f ON p.id = f.project_id
+            LEFT JOIN versions v ON d.id = v.document_id
+            GROUP BY p.id
+            ORDER BY last_update DESC
+        """)
+        result = cursor.fetchall()
+        return result
+    except sqlite3.OperationalError as e:
+        st.error(f"Ошибка запроса проектов: {e}")
+        return []
+    finally:
+        conn.close()
 
 # ==========================================
 # ГЛОБАЛЬНЫЕ СТИЛИ
@@ -909,17 +913,8 @@ def render_main_screen():
             else:
                 st.warning("Введите название проекта")
     st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("SELECT COUNT(*) FROM projects")
-    total_projects = cursor.fetchone()[0]
-    cursor.execute("SELECT COUNT(*) FROM documents")
-    total_docs = cursor.fetchone()[0]
-    cursor.execute("SELECT COUNT(*) FROM folders")
-    total_folders = cursor.fetchone()[0]
-    cursor.execute("SELECT COUNT(*) FROM versions")
-    total_versions = cursor.fetchone()[0]
-    conn.close()
+    # Используем кэшированную функцию, которая сама откроет и закроет соединение
+    projects = get_all_projects()
     mcol1, mcol2, mcol3, mcol4 = st.columns(4)
     with mcol1:
         st.metric("📁 Проектов", total_projects)
