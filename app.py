@@ -278,8 +278,18 @@ def get_all_projects():
             GROUP BY p.id
             ORDER BY last_update DESC
         """)
-        result = cursor.fetchall()
-        return result
+        rows = cursor.fetchall()
+        
+        # ВАЖНО: Преобразуем sqlite3.Row в обычные словари, 
+        # иначе Streamlit не сможет сериализовать (закешировать) результат
+        serializable_result = []
+        for row in rows:
+            if hasattr(row, 'keys'):  # Это объект sqlite3.Row
+                serializable_result.append(dict(row))
+            else:
+                serializable_result.append(row) # Это обычный tuple (на случай psycopg2)
+        
+        return serializable_result
     except sqlite3.OperationalError as e:
         st.error(f"Ошибка запроса проектов: {e}")
         return []
@@ -888,6 +898,7 @@ def render_main_screen():
     st.markdown("## 📁 Хранилище документов")
     st.markdown("Добро пожаловать в систему управления документами. Выберите проект для начала работы.")
     st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
+    
     with st.expander("➕ Создать новый проект", expanded=False):
         col1, col2 = st.columns([3, 1])
         with col1:
@@ -912,9 +923,22 @@ def render_main_screen():
                     st.rerun()
             else:
                 st.warning("Введите название проекта")
+                
     st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
-    # Используем кэшированную функцию, которая сама откроет и закроет соединение
-    projects = get_all_projects()
+    
+    # 1. Сначала получаем общую статистику для верхних метрик
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT COUNT(*) FROM projects")
+    total_projects = cursor.fetchone()[0]
+    cursor.execute("SELECT COUNT(*) FROM documents")
+    total_docs = cursor.fetchone()[0]
+    cursor.execute("SELECT COUNT(*) FROM folders")
+    total_folders = cursor.fetchone()[0]
+    cursor.execute("SELECT COUNT(*) FROM versions")
+    total_versions = cursor.fetchone()[0]
+    conn.close()
+
     mcol1, mcol2, mcol3, mcol4 = st.columns(4)
     with mcol1:
         st.metric("📁 Проектов", total_projects)
@@ -924,8 +948,12 @@ def render_main_screen():
         st.metric("📄 Документов", total_docs)
     with mcol4:
         st.metric("📊 Версий", total_versions)
+        
     st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
+    
+    # 2. Затем получаем список проектов через нашу исправленную кэшированную функцию
     projects = get_all_projects()
+    
     if projects:
         st.subheader("📊 Ваши проекты")
         for proj in projects:
