@@ -1,6 +1,6 @@
 import os
 import sqlite3
-import bcrypt
+import bcrypt  # ВАЖНО: Добавлен импорт для хеширования паролей
 import csv
 import io
 import pandas as pd
@@ -23,13 +23,13 @@ STATUS_CONFIG = {
 }
 
 # ==========================================
-# БАЗА ДАННЫХ
+# БАЗА ДАННЫХ (ИСПРАВЛЕННАЯ И СТАБИЛЬНАЯ ВЕРСИЯ)
 # ==========================================
 DB_URL = os.getenv("DATABASE_URL")
 
 @st.cache_resource
 def get_db():
-    """Кэшированное подключение к БД"""
+    """Единственная правильная точка получения подключения к БД с кэшированием"""
     if DB_URL and str(DB_URL).startswith("postgres"):
         import psycopg2
         return psycopg2.connect(DB_URL)
@@ -39,7 +39,7 @@ def get_db():
         return conn
 
 def init_db():
-    """Инициализация БД с надежными миграциями через PRAGMA"""
+    """Инициализация БД. НЕ закрывает соединение, так как оно закэшировано"""
     conn = get_db()
     cursor = conn.cursor()
     try:
@@ -62,7 +62,7 @@ def init_db():
             (id INTEGER PRIMARY KEY, user TEXT, action TEXT,
             document_name TEXT, project_name TEXT, folder_name TEXT, timestamp TEXT)''')
         
-        # 2. Надежные миграции через PRAGMA
+        # 2. Надежные миграции через PRAGMA (гарантированно работает)
         def ensure_column(table_name, column_name, column_type):
             cursor.execute(f"PRAGMA table_info({table_name})")
             columns = [row[1] for row in cursor.fetchall()]
@@ -77,17 +77,15 @@ def init_db():
         ensure_column("activity_log", "project_name", "TEXT")
         ensure_column("activity_log", "folder_name", "TEXT")
         
-        # 3. Создание или обновление админа с bcrypt
+        # 3. Админ по умолчанию (с безопасной проверкой bcrypt)
         cursor.execute("SELECT id, password FROM users WHERE username='admin'")
         admin_user = cursor.fetchone()
-        
         if not admin_user:
             hashed_password = bcrypt.hashpw('1234'.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
             cursor.execute("INSERT INTO users (username, password, role) VALUES ('admin', ?, 'admin')", (hashed_password,))
         else:
             admin_id = admin_user[0]
             stored_pwd = admin_user[1]
-            # Если пароль в открытом виде - хешируем его
             if stored_pwd and not str(stored_pwd).startswith('$2b$'):
                 hashed_password = bcrypt.hashpw(str(stored_pwd).encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
                 cursor.execute("UPDATE users SET password=? WHERE id=?", (hashed_password, admin_id))
@@ -99,14 +97,11 @@ def init_db():
                           (datetime.now().isoformat(),))
         
         conn.commit()
-        
     except Exception as e:
         st.error(f"Критическая ошибка инициализации БД: {e}")
-    
-    # ВАЖНО: Блок finally с conn.close() УДАЛЕН. 
-    # Соединение должно оставаться открытым, так как оно закэшировано через @st.cache_resource.
+    # ВАЖНО: Мы НЕ делаем conn.close() здесь, потому что get_db() использует @st.cache_resource
 
-# Инициализируем БД и создаем директорию для загрузок
+# Инициализация при старте
 init_db()
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
