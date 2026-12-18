@@ -39,54 +39,64 @@ def get_db():
         return conn
 
 def init_db():
+    """Безопасная инициализация и миграция базы данных"""
     conn = get_db()
     cursor = conn.cursor()
-    
-    # 1. Создание основных таблиц
-    cursor.execute('''CREATE TABLE IF NOT EXISTS users
-        (id INTEGER PRIMARY KEY, username TEXT UNIQUE, password TEXT, role TEXT)''')
-    cursor.execute('''CREATE TABLE IF NOT EXISTS projects
-        (id INTEGER PRIMARY KEY, name TEXT UNIQUE, color TEXT DEFAULT '#667eea', created_at TEXT)''')
-    cursor.execute('''CREATE TABLE IF NOT EXISTS folders
-        (id INTEGER PRIMARY KEY, project_id INTEGER, parent_folder_id INTEGER,
-        name TEXT, created_at TEXT, created_by TEXT)''')
-    cursor.execute('''CREATE TABLE IF NOT EXISTS documents
-        (id INTEGER PRIMARY KEY, project_id INTEGER, folder_id INTEGER,
-        name TEXT, tags TEXT, description TEXT, status TEXT DEFAULT 'Черновик',
-        created_by TEXT, created_at TEXT)''')
-    cursor.execute('''CREATE TABLE IF NOT EXISTS versions
-        (id INTEGER PRIMARY KEY, document_id INTEGER, version_num INTEGER,
-        file_path TEXT, uploaded_by TEXT, uploaded_at TEXT)''')
-    
-    # 2. ГАРАНТИРОВАННОЕ ИСПРАВЛЕНИЕ: Пересоздаем таблицу логов
-    cursor.execute("DROP TABLE IF EXISTS activity_log")
-    cursor.execute('''CREATE TABLE activity_log
-        (id INTEGER PRIMARY KEY, user TEXT, action TEXT,
-        document_name TEXT, project_name TEXT, folder_name TEXT, timestamp TEXT)''')
-    
-    # 3. Миграции для остальных таблиц
-    migrations = [
-        "ALTER TABLE projects ADD COLUMN color TEXT DEFAULT '#667eea'",
-        "ALTER TABLE projects ADD COLUMN created_at TEXT",
-        "ALTER TABLE documents ADD COLUMN folder_id INTEGER",
-        "ALTER TABLE documents ADD COLUMN description TEXT",
-        "ALTER TABLE documents ADD COLUMN status TEXT DEFAULT 'Черновик'",
-    ]
-    for migration in migrations:
-        try:
-            cursor.execute(migration)
-        except sqlite3.OperationalError:
-            pass  # Колонка уже существует
-    
-    # 4. Создание админа и проекта по умолчанию
-    cursor.execute("INSERT OR IGNORE INTO users (username, password, role) VALUES ('admin', '1234', 'admin')")
-    cursor.execute("SELECT id FROM projects WHERE name='Общий проект'")
-    if not cursor.fetchone():
-        cursor.execute("INSERT INTO projects (name, color, created_at) VALUES ('Общий проект', '#667eea', ?)",
-                      (datetime.now().isoformat(),))
-    
-    conn.commit()
-    conn.close()
+    try:
+        # 1. Создаем таблицы, если их еще нет. 
+        # Для activity_log сразу указываем правильную схему с project_name и folder_name.
+        cursor.execute('''CREATE TABLE IF NOT EXISTS users
+            (id INTEGER PRIMARY KEY, username TEXT UNIQUE, password TEXT, role TEXT)''')
+        cursor.execute('''CREATE TABLE IF NOT EXISTS projects
+            (id INTEGER PRIMARY KEY, name TEXT UNIQUE, color TEXT DEFAULT '#667eea', created_at TEXT)''')
+        cursor.execute('''CREATE TABLE IF NOT EXISTS folders
+            (id INTEGER PRIMARY KEY, project_id INTEGER, parent_folder_id INTEGER,
+            name TEXT, created_at TEXT, created_by TEXT)''')
+        cursor.execute('''CREATE TABLE IF NOT EXISTS documents
+            (id INTEGER PRIMARY KEY, project_id INTEGER, folder_id INTEGER,
+            name TEXT, tags TEXT, description TEXT, status TEXT DEFAULT 'Черновик',
+            created_by TEXT, created_at TEXT)''')
+        cursor.execute('''CREATE TABLE IF NOT EXISTS versions
+            (id INTEGER PRIMARY KEY, document_id INTEGER, version_num INTEGER,
+            file_path TEXT, uploaded_by TEXT, uploaded_at TEXT)''')
+        cursor.execute('''CREATE TABLE IF NOT EXISTS activity_log
+            (id INTEGER PRIMARY KEY, user TEXT, action TEXT,
+            document_name TEXT, project_name TEXT, folder_name TEXT, timestamp TEXT)''')
+        
+        # 2. Безопасные миграции: пытаемся добавить колонки. 
+        # Если колонка уже есть, SQLite выдаст ошибку, которую мы игнорируем (pass).
+        migrations = [
+            "ALTER TABLE projects ADD COLUMN color TEXT DEFAULT '#667eea'",
+            "ALTER TABLE projects ADD COLUMN created_at TEXT",
+            "ALTER TABLE documents ADD COLUMN folder_id INTEGER",
+            "ALTER TABLE documents ADD COLUMN description TEXT",
+            "ALTER TABLE documents ADD COLUMN status TEXT DEFAULT 'Черновик'",
+            # Добавляем недостающие колонки в activity_log, если это старая версия БД
+            "ALTER TABLE activity_log ADD COLUMN project_name TEXT",
+            "ALTER TABLE activity_log ADD COLUMN folder_name TEXT",
+        ]
+        
+        for migration in migrations:
+            try:
+                cursor.execute(migration)
+            except sqlite3.OperationalError:
+                pass  # Колонка уже существует, это нормальное поведение, идем дальше
+        
+        # 3. Создаем админа по умолчанию, если его нет
+        cursor.execute("INSERT OR IGNORE INTO users (username, password, role) VALUES ('admin', '1234', 'admin')")
+        
+        # 4. Создаем проект по умолчанию, если его нет
+        cursor.execute("SELECT id FROM projects WHERE name='Общий проект'")
+        if not cursor.fetchone():
+            cursor.execute("INSERT INTO projects (name, color, created_at) VALUES ('Общий проект', '#667eea', ?)",
+                          (datetime.now().isoformat(),))
+        
+        conn.commit()
+        
+    except Exception as e:
+        st.error(f"Критическая ошибка инициализации БД: {e}")
+    finally:
+        conn.close()
 
 # Инициализируем БД и создаем директорию для загрузок
 init_db()
