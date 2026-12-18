@@ -39,77 +39,54 @@ def get_db():
         return conn
 
 def init_db():
-    """Инициализация структуры базы данных и миграций"""
     conn = get_db()
-    try:
-        cursor = conn.cursor()
-        
-        # 1. Создание основных таблиц
-        cursor.execute('''CREATE TABLE IF NOT EXISTS users
-            (id INTEGER PRIMARY KEY, username TEXT UNIQUE, password TEXT, role TEXT)''')
-        cursor.execute('''CREATE TABLE IF NOT EXISTS projects
-            (id INTEGER PRIMARY KEY, name TEXT UNIQUE, color TEXT DEFAULT '#667eea', created_at TEXT)''')
-        cursor.execute('''CREATE TABLE IF NOT EXISTS folders
-            (id INTEGER PRIMARY KEY, project_id INTEGER, parent_folder_id INTEGER,
-            name TEXT, created_at TEXT, created_by TEXT)''')
-        cursor.execute('''CREATE TABLE IF NOT EXISTS documents
-            (id INTEGER PRIMARY KEY, project_id INTEGER, folder_id INTEGER,
-            name TEXT, tags TEXT, description TEXT, status TEXT DEFAULT 'Черновик',
-            created_by TEXT, created_at TEXT)''')
-        cursor.execute('''CREATE TABLE IF NOT EXISTS versions
-            (id INTEGER PRIMARY KEY, document_id INTEGER, version_num INTEGER,
-            file_path TEXT, uploaded_by TEXT, uploaded_at TEXT)''')
-        
-        # ГАРАНТИРОВАННОЕ ИСПРАВЛЕНИЕ: Пересоздаем таблицу логов с правильной схемой.
-        # Это решает проблему "залипшей" старой схемы, где не было project_name и folder_name.
-        # Потеря истории активности допустима ради стабильной работы приложения.
-        cursor.execute("DROP TABLE IF EXISTS activity_log")
-        cursor.execute('''CREATE TABLE activity_log
-            (id INTEGER PRIMARY KEY, user TEXT, action TEXT,
-            document_name TEXT, project_name TEXT, folder_name TEXT, timestamp TEXT)''')
-        
-        # 2. Миграции для остальных таблиц (добавление колонок, если их нет)
-        migrations = [
-            "ALTER TABLE projects ADD COLUMN color TEXT DEFAULT '#667eea'",
-            "ALTER TABLE projects ADD COLUMN created_at TEXT",
-            "ALTER TABLE documents ADD COLUMN folder_id INTEGER",
-            "ALTER TABLE documents ADD COLUMN description TEXT",
-            "ALTER TABLE documents ADD COLUMN status TEXT DEFAULT 'Черновик'",
-        ]
-        for migration in migrations:
-            try:
-                cursor.execute(migration)
-            except sqlite3.OperationalError:
-                pass  # Колонка уже существует, это нормально
-        
-        # 3. Создание или обновление админа
-        cursor.execute("SELECT id, password FROM users WHERE username='admin'")
-        admin_user = cursor.fetchone()
-        
-        if not admin_user:
-            hashed_password = bcrypt.hashpw('1234'.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
-            cursor.execute("INSERT INTO users (username, password, role) VALUES ('admin', ?, 'admin')", (hashed_password,))
-        else:
-            admin_id = admin_user[0]
-            stored_pwd = admin_user[1]
-            if stored_pwd and not str(stored_pwd).startswith('$2b$'):
-                hashed_password = bcrypt.hashpw(str(stored_pwd).encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
-                cursor.execute("UPDATE users SET password=? WHERE id=?", (hashed_password, admin_id))
-        
-        # 4. Создание проекта по умолчанию
-        cursor.execute("SELECT id FROM projects WHERE name='Общий проект'")
-        if not cursor.fetchone():
-            cursor.execute("INSERT INTO projects (name, color, created_at) VALUES ('Общий проект', '#667eea', ?)",
-                          (datetime.now().isoformat(),))
-        
-        conn.commit()
-        
-    except Exception as e:
-        st.error(f"Критическая ошибка инициализации БД: {e}")
-        import traceback
-        st.code(traceback.format_exc())
-    finally:
-        conn.close()
+    cursor = conn.cursor()
+    
+    # 1. Создание основных таблиц
+    cursor.execute('''CREATE TABLE IF NOT EXISTS users
+        (id INTEGER PRIMARY KEY, username TEXT UNIQUE, password TEXT, role TEXT)''')
+    cursor.execute('''CREATE TABLE IF NOT EXISTS projects
+        (id INTEGER PRIMARY KEY, name TEXT UNIQUE, color TEXT DEFAULT '#667eea', created_at TEXT)''')
+    cursor.execute('''CREATE TABLE IF NOT EXISTS folders
+        (id INTEGER PRIMARY KEY, project_id INTEGER, parent_folder_id INTEGER,
+        name TEXT, created_at TEXT, created_by TEXT)''')
+    cursor.execute('''CREATE TABLE IF NOT EXISTS documents
+        (id INTEGER PRIMARY KEY, project_id INTEGER, folder_id INTEGER,
+        name TEXT, tags TEXT, description TEXT, status TEXT DEFAULT 'Черновик',
+        created_by TEXT, created_at TEXT)''')
+    cursor.execute('''CREATE TABLE IF NOT EXISTS versions
+        (id INTEGER PRIMARY KEY, document_id INTEGER, version_num INTEGER,
+        file_path TEXT, uploaded_by TEXT, uploaded_at TEXT)''')
+    
+    # 2. ГАРАНТИРОВАННОЕ ИСПРАВЛЕНИЕ: Пересоздаем таблицу логов
+    cursor.execute("DROP TABLE IF EXISTS activity_log")
+    cursor.execute('''CREATE TABLE activity_log
+        (id INTEGER PRIMARY KEY, user TEXT, action TEXT,
+        document_name TEXT, project_name TEXT, folder_name TEXT, timestamp TEXT)''')
+    
+    # 3. Миграции для остальных таблиц
+    migrations = [
+        "ALTER TABLE projects ADD COLUMN color TEXT DEFAULT '#667eea'",
+        "ALTER TABLE projects ADD COLUMN created_at TEXT",
+        "ALTER TABLE documents ADD COLUMN folder_id INTEGER",
+        "ALTER TABLE documents ADD COLUMN description TEXT",
+        "ALTER TABLE documents ADD COLUMN status TEXT DEFAULT 'Черновик'",
+    ]
+    for migration in migrations:
+        try:
+            cursor.execute(migration)
+        except sqlite3.OperationalError:
+            pass  # Колонка уже существует
+    
+    # 4. Создание админа и проекта по умолчанию
+    cursor.execute("INSERT OR IGNORE INTO users (username, password, role) VALUES ('admin', '1234', 'admin')")
+    cursor.execute("SELECT id FROM projects WHERE name='Общий проект'")
+    if not cursor.fetchone():
+        cursor.execute("INSERT INTO projects (name, color, created_at) VALUES ('Общий проект', '#667eea', ?)",
+                      (datetime.now().isoformat(),))
+    
+    conn.commit()
+    conn.close()
 
 # Инициализируем БД и создаем директорию для загрузок
 init_db()
@@ -849,16 +826,17 @@ def render_upload_form(project_id, folder_id, project_name, folder_name=None):
                                    (doc_id, new_ver, file_path, st.session_state.username, datetime.now().isoformat()))
                     st.success(f"✅ Добавлена версия {new_ver} документа '{doc_name}'")
                     log_activity("загрузил новую версию", document_name=doc_name, project_name=project_name, folder_name=folder_name)
-                else:
+                 else:
                     if folder_id:
                         cursor.execute("""INSERT INTO documents (project_id, folder_id, name, tags, description, status, created_by, created_at)
                                           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                                        (project_id, folder_id, doc_name.strip(), tags, description, status, st.session_state.username, datetime.now().isoformat()))
                     else:
-                        # ИСПРАВЛЕНО: убран folder_id из списка колонок, чтобы количество значений (7) совпадало с количеством placeholders (7)
+                        # ИСПРАВЛЕНО: убран folder_id из списка колонок, чтобы количество значений (7) совпадало с количеством знаков '?' (7)
                         cursor.execute("""INSERT INTO documents (project_id, name, tags, description, status, created_by, created_at)
                                           VALUES (?, ?, ?, ?, ?, ?, ?)""",
                                        (project_id, doc_name.strip(), tags, description, status, st.session_state.username, datetime.now().isoformat()))
+                    
                     doc_id = cursor.lastrowid
                     cursor.execute("INSERT INTO versions (document_id, version_num, file_path, uploaded_by, uploaded_at) VALUES (?, ?, ?, ?, ?)",
                                    (doc_id, 1, file_path, st.session_state.username, datetime.now().isoformat()))
