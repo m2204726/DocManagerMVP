@@ -9,6 +9,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 import uuid
 from contextlib import contextmanager
+import pandas as pd
 
 # ==========================================
 # КОНФИГУРАЦИЯ
@@ -1775,37 +1776,76 @@ def render_stats_screen():
                 </div>
                 """, unsafe_allow_html=True)
     
-    st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
+        st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
     st.subheader("📥 Экспорт данных")
-    if st.button("📊 Скачать отчёт (CSV)", use_container_width=True):
-        with get_db() as conn:
-            cursor = conn.cursor()
-            cursor.execute("""
-                SELECT p.name as project, f.name as folder, d.name as document,
-                       d.status, d.tags, d.description, d.created_by, d.created_at,
-                       MAX(v.version_num) as latest_version, MAX(v.uploaded_at) as last_updated
-                FROM documents d
-                JOIN projects p ON d.project_id = p.id
-                LEFT JOIN folders f ON d.folder_id = f.id AND f.deleted_at IS NULL
-                LEFT JOIN versions v ON d.id = v.document_id
-                WHERE d.deleted_at IS NULL
-                GROUP BY d.id
-                ORDER BY p.name, f.name, d.name
-            """)
-            rows = cursor.fetchall()
-        output = io.StringIO()
-        writer = csv.writer(output)
-        writer.writerow(["Проект", "Папка", "Документ", "Статус", "Теги", "Описание", "Автор", "Создан", "Версия", "Обновлён"])
-        for row in rows:
-            writer.writerow([row[i] for i in range(len(row))])
-        st.download_button(
-            label="⬇️ Скачать CSV",
-            data=output.getvalue().encode('utf-8-sig'),
-            file_name=f"docmanager_report_{datetime.now().strftime('%Y%m%d')}.csv",
-            mime="text/csv",
-            use_container_width=True
-        )
-
+    
+    # Получаем данные один раз для обоих форматов
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT p.name as project, f.name as folder, d.name as document,
+                   d.status, d.tags, d.description, d.created_by, d.created_at,
+                   MAX(v.version_num) as latest_version, MAX(v.uploaded_at) as last_updated
+            FROM documents d
+            JOIN projects p ON d.project_id = p.id
+            LEFT JOIN folders f ON d.folder_id = f.id AND f.deleted_at IS NULL
+            LEFT JOIN versions v ON d.id = v.document_id
+            WHERE d.deleted_at IS NULL
+            GROUP BY d.id
+            ORDER BY p.name, f.name, d.name
+        """)
+        rows = cursor.fetchall()
+    
+    # Готовим DataFrame (удобно для обоих форматов)
+    columns_ru = ["Проект", "Папка", "Документ", "Статус", "Теги", 
+                  "Описание", "Автор", "Создан", "Версия", "Обновлён"]
+    df = pd.DataFrame([[row[i] for i in range(len(row))] for row in rows], columns=columns_ru)
+    
+    # Две кнопки: XLSX (основной) и CSV (резервный)
+    exp_col1, exp_col2 = st.columns(2)
+    
+    with exp_col1:
+        if st.button("📊 Скачать отчёт (Excel .xlsx)", use_container_width=True, type="primary"):
+            # Создаём Excel в памяти
+            output = io.BytesIO()
+            with pd.ExcelWriter(output, engine='openpyxl') as writer:
+                df.to_excel(writer, index=False, sheet_name='Документы')
+                
+                # Автоматическая подгонка ширины колонок
+                worksheet = writer.sheets['Документы']
+                for idx, col in enumerate(df.columns):
+                    max_len = max(
+                        df[col].astype(str).map(len).max(),  # макс. длина данных
+                        len(col)                              # длина заголовка
+                    ) + 2  # небольшой отступ
+                    # Ограничиваем ширину, чтобы не было слишком широких колонок
+                    worksheet.column_dimensions[chr(65 + idx)].width = min(max_len, 40)
+            
+            output.seek(0)
+            st.download_button(
+                label="⬇️ Скачать Excel-файл",
+                data=output.getvalue(),
+                file_name=f"docmanager_report_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True
+            )
+            st.success("✅ Файл сформирован. Нажмите кнопку выше для скачивания.")
+    
+    with exp_col2:
+        if st.button("📄 Скачать отчёт (CSV)", use_container_width=True):
+            # CSV с разделителем ";" для корректного открытия в русской локали Excel
+            output = io.StringIO()
+            df.to_csv(output, index=False, sep=';', encoding='utf-8-sig')
+            
+            st.download_button(
+                label="⬇️ Скачать CSV",
+                data=output.getvalue().encode('utf-8-sig'),
+                file_name=f"docmanager_report_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
+                mime="text/csv",
+                use_container_width=True
+            )
+            st.caption("💡 Если CSV открывается некорректно — используйте Excel-формат")
+            
 # ==========================================
 # MAIN
 # ==========================================
