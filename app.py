@@ -1814,12 +1814,16 @@ def render_stats_screen():
                 # Автоматическая подгонка ширины колонок
                 worksheet = writer.sheets['Документы']
                 for idx, col in enumerate(df.columns):
+                    # Используем apply вместо map — работает во всех версиях pandas
+                    series_as_str = df[col].fillna('').astype(str)
+                    max_data_len = series_as_str.apply(len).max()
                     max_len = max(
-                        df[col].astype(str).map(len).max(),  # макс. длина данных
-                        len(col)                              # длина заголовка
+                        int(max_data_len) if max_data_len else 0,  # макс. длина данных
+                        len(col)                                     # длина заголовка
                     ) + 2  # небольшой отступ
                     # Ограничиваем ширину, чтобы не было слишком широких колонок
-                    worksheet.column_dimensions[chr(65 + idx)].width = min(max_len, 40)
+                    col_letter = chr(65 + idx)  # A, B, C, ...
+                    worksheet.column_dimensions[col_letter].width = min(max_len, 40)
             
             output.seek(0)
             st.download_button(
