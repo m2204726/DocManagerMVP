@@ -317,41 +317,112 @@ def get_all_projects():
 # ==========================================
 # ПРЕДПРОСМОТР ФАЙЛОВ
 # ==========================================
+import base64
+import os
+
 def render_file_preview(file_path, doc_name):
-    """Универсальный предпросмотр файла"""
+    """Универсальный предпросмотр файла с обходом блокировок Edge"""
     if not os.path.exists(file_path):
         st.warning("⚠️ Файл не найден на диске")
         return
     
     ext = get_file_ext(file_path)
     
+    # === КАРТИНКИ ===
     if ext in IMAGE_EXTENSIONS:
         st.image(file_path, caption=doc_name, use_column_width=True)
-    elif ext in PDF_EXTENSIONS:
+        return
+    
+    # === PDF ===
+    if ext in PDF_EXTENSIONS:
+        # Попытка 1: streamlit-pdf-viewer (самый надёжный способ, работает в Edge)
+        try:
+            from streamlit_pdf_viewer import pdf_viewer
+            with open(file_path, "rb") as f:
+                pdf_bytes = f.read()
+            pdf_viewer(input=pdf_bytes, width=1000)
+            return
+        except ImportError:
+            pass  # библиотека не установлена — идём дальше
+        except Exception as e:
+            st.warning(f"⚠️ PDF viewer не сработал: {e}")
+        
+        # Попытка 2: <object> тег (обычно не блокируется Edge, в отличие от <iframe>)
         try:
             with open(file_path, "rb") as f:
                 pdf_base64 = base64.b64encode(f.read()).decode()
             st.markdown(
-                f'<iframe src="data:application/pdf;base64,{pdf_base64}" '
-                f'width="100%" height="600px" style="border:1px solid #e2e8f0; border-radius:8px;"></iframe>',
+                f'<object data="data:application/pdf;base64,{pdf_base64}" '
+                f'type="application/pdf" width="100%" height="600px">'
+                f'<p>Не удалось отобразить PDF. '
+                f'<a href="data:application/pdf;base64,{pdf_base64}" download="{doc_name}.pdf">'
+                f'Скачать файл</a></p>'
+                f'</object>',
                 unsafe_allow_html=True
             )
+            return
         except Exception as e:
-            st.warning(f"Не удалось отобразить PDF: {e}")
-    elif ext == 'txt' or ext == 'csv':
+            st.warning(f"⚠️ Не удалось встроить PDF: {e}")
+        
+        # Попытка 3: <embed> (ещё один fallback)
+        try:
+            with open(file_path, "rb") as f:
+                pdf_base64 = base64.b64encode(f.read()).decode()
+            st.markdown(
+                f'<embed src="data:application/pdf;base64,{pdf_base64}" '
+                f'type="application/pdf" width="100%" height="600px" />',
+                unsafe_allow_html=True
+            )
+            return
+        except Exception:
+            pass
+        
+        # Финальный fallback: просто кнопка скачивания
+        with open(file_path, "rb") as f:
+            st.download_button(
+                label=f"⬇️ Скачать PDF: {doc_name}",
+                data=f.read(),
+                file_name=f"{doc_name}.pdf",
+                mime="application/pdf",
+                use_container_width=True
+            )
+        return
+    
+    # === ТЕКСТ / CSV ===
+    if ext in ('txt', 'csv'):
         try:
             with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-                content = f.read(50000)  # Первые 50К символов
+                content = f.read(50000)
             st.code(content, language="text" if ext == "txt" else "csv")
             if len(content) >= 50000:
-                st.caption("⚠️ Показан только фрагмент файла. Скачайте для полного просмотра.")
+                st.caption("⚠️ Показан только фрагмент. Скачайте для полного просмотра.")
         except Exception as e:
             st.warning(f"Не удалось прочитать файл: {e}")
-    elif ext in OFFICE_EXTENSIONS:
-        st.info(f"📄 Предпросмотр файлов формата **.{ext}** недоступен в браузере. Скачайте файл для просмотра.")
-    else:
-        st.info("Предпросмотр для этого типа файлов не поддерживается. Скачайте файл.")
-
+        return
+    
+    # === OFFICE (docx, xlsx, pptx) ===
+    if ext in OFFICE_EXTENSIONS:
+        st.info(f"📄 Предпросмотр **.{ext}** недоступен в браузере. Скачайте файл для просмотра.")
+        with open(file_path, "rb") as f:
+            st.download_button(
+                label=f"⬇️ Скачать {doc_name}",
+                data=f.read(),
+                file_name=f"{doc_name}.{ext}",
+                mime="application/octet-stream",
+                use_container_width=True
+            )
+        return
+    
+    # === ОСТАЛЬНОЕ ===
+    st.info("Предпросмотр для этого типа файлов не поддерживается.")
+    with open(file_path, "rb") as f:
+        st.download_button(
+            label=f"⬇️ Скачать {doc_name}",
+            data=f.read(),
+            file_name=f"{doc_name}.{ext}",
+            mime="application/octet-stream",
+            use_container_width=True
+        )
 # ==========================================
 # ДИАЛОГ ПЕРЕМЕЩЕНИЯ
 # ==========================================
