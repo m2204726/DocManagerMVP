@@ -1232,7 +1232,7 @@ def render_bulk_actions_panel(project_id, folder_id, project_name, folder_name):
 # ==========================================
 # КОМПАКТНАЯ КАРТОЧКА
 # ==========================================
-def render_compact_doc_card(doc):
+def render_compact_doc_card(doc, prefix=""):
     doc_id = get_val(doc, 'item_id', 1)
     doc_name = str(get_val(doc, 'name', 2) or "")
     doc_status = get_val(doc, 'status', 3)
@@ -1257,7 +1257,8 @@ def render_compact_doc_card(doc):
     </div>
     """, unsafe_allow_html=True)
     
-    if st.button(f"📂 Перейти к документу", key=f"go_doc_{doc_id}", use_container_width=True):
+    # Добавлен префикс к ключу для избежания дубликатов
+    if st.button(f"📂 Перейти к документу", key=f"{prefix}go_doc_{doc_id}", use_container_width=True):
         st.session_state.current_project_id = project_id
         if folder_id:
             st.session_state.current_folder_id = folder_id
@@ -1463,13 +1464,13 @@ def render_main_screen():
                     st.rerun()
             st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
         
-        # Избранные документы и недавние — в две колонки
+                # Избранные документы и недавние — в две колонки
         quick_col1, quick_col2 = st.columns(2)
         with quick_col1:
             if fav_docs:
                 st.markdown("### ⭐ Избранные документы")
                 for doc in fav_docs[:5]:
-                    render_compact_doc_card(doc)
+                    render_compact_doc_card(doc, prefix="main_fav_")  # <-- ДОБАВЛЕН ПРЕФИКС
                 if len(fav_docs) > 5:
                     if st.button(f"Показать все ({len(fav_docs)})", key="show_all_fav", use_container_width=True):
                         st.session_state.current_view = "favorites"
@@ -1478,7 +1479,7 @@ def render_main_screen():
             if recent_docs:
                 st.markdown("### 🕒 Недавние документы")
                 for doc in recent_docs[:5]:
-                    render_compact_doc_card(doc)
+                    render_compact_doc_card(doc, prefix="main_recent_")  # <-- ДОБАВЛЕН ПРЕФИКС
                 if len(recent_docs) > 5:
                     if st.button(f"Показать все ({len(recent_docs)})", key="show_all_recent", use_container_width=True):
                         st.session_state.current_view = "recent"
@@ -1640,7 +1641,7 @@ def render_favorites_screen():
         if fav_docs:
             st.subheader("📄 Избранные документы")
             for item in fav_docs:
-                render_compact_doc_card(item)
+                render_compact_doc_card(item, prefix="fav_screen_")  # <-- ДОБАВЛЕН ПРЕФИКС
     else:
         st.info("⭐ В избранном пока пусто. Добавьте проекты, папки или документы через соответствующие кнопки.")
 
@@ -1651,7 +1652,7 @@ def render_recent_screen():
     recent_docs = get_recent()
     if recent_docs:
         for doc in recent_docs:
-            render_compact_doc_card(doc)
+            render_compact_doc_card(doc, prefix="recent_screen_")  # <-- ДОБАВЛЕН ПРЕФИКС
     else:
         st.info("🕒 Пока нет недавних документов. Начните работу с документами, и они появятся здесь.")
 
