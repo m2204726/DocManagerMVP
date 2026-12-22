@@ -81,7 +81,7 @@ def init_db():
                 (id INTEGER PRIMARY KEY, username TEXT, document_id INTEGER,
                 accessed_at TEXT, UNIQUE(username, document_id))''')
             
-            # МИГРАЦИИ: Только для SQLite (PRAGMA не работает в PostgreSQL)
+            # МИГРАЦИИ: Только для SQLite
             if not DB_URL or not str(DB_URL).startswith("postgres"):
                 def ensure_column(table_name, column_name, column_type):
                     cursor.execute(f"PRAGMA table_info({table_name})")
@@ -100,6 +100,12 @@ def init_db():
                 ensure_column("folders", "deleted_at", "TEXT")
                 ensure_column("activity_log", "project_name", "TEXT")
                 ensure_column("activity_log", "folder_name", "TEXT")
+                
+                # Миграция для поддержки избранного для папок
+                ensure_column("user_favorites", "item_type", "TEXT")
+                ensure_column("user_favorites", "item_id", "INTEGER")
+                # Переносим старые записи документов в новый формат
+                cursor.execute("UPDATE user_favorites SET item_type='doc', item_id=document_id WHERE item_type IS NULL AND document_id IS NOT NULL")
             
             cursor.execute("SELECT id, password FROM users WHERE username='admin'")
             admin_user = cursor.fetchone()
@@ -337,41 +343,80 @@ def add_to_recent(doc_id):
     except:
         pass
 
-def toggle_favorite(doc_id):
+def toggle_favorite(item_type, item_id):
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT id FROM user_favorites WHERE username=? AND document_id=?",
-                      (st.session_state.username, doc_id))
+        cursor.execute("SELECT id FROM user_favorites WHERE username=? AND item_type=? AND item_id=?",
+                      (st.session_state.username, item_type, item_id))
         if cursor.fetchone():
-            cursor.execute("DELETE FROM user_favorites WHERE username=? AND document_id=?",
-                          (st.session_state.username, doc_id))
+            cursor.execute("DELETE FROM user_favorites WHERE username=? AND item_type=? AND item_id=?",
+                          (st.session_state.username, item_type, item_id))
         else:
-            cursor.execute("INSERT INTO user_favorites (username, document_id, created_at) VALUES (?, ?, ?)",
-                          (st.session_state.username, doc_id, datetime.now().isoformat()))
+            cursor.execute("INSERT INTO user_favorites (username, item_type, item_id, created_at) VALUES (?, ?, ?, ?)",
+                          (st.session_state.username, item_type, item_id, datetime.now().isoformat()))
         conn.commit()
 
-def is_favorite(doc_id):
+def is_favorite(item_type, item_id):
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT id FROM user_favorites WHERE username=? AND document_id=?",
-                      (st.session_state.username, doc_id))
+        cursor.execute("SELECT id FROM user_favorites WHERE username=? AND item_type=? AND item_id=?",
+                      (st.session_state.username, item_type, item_id))
         return cursor.fetchone() is not None
+
+def get_folder_full_path(folder_id):
+    if not folder_id:
+        return "Корень проекта"
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT project_id FROM folders WHERE id=?", (folder_id,))
+        res = cursor.fetchone()
+        if not res:
+            return ""
+        proj_id = get_val(res, 'project_id', 0)
+        cursor.execute("SELECT name FROM projects WHERE id=?", (proj_id,))
+        proj = cursor.fetchone()
+        proj_name = get_val(proj, 'name', 0) if proj else "Проект"
+        
+        path_parts = []
+        current = folder_id
+        while current:
+            cursor.execute("SELECT name, parent_folder_id FROM folders WHERE id=?", (current,))
+            f_res = cursor.fetchone()
+            if f_res:
+                path_parts.insert(0, get_val(f_res, 'name', 0))
+                current = get_val(f_res, 'parent_folder_id', 1)
+            else:
+                break
+        path_parts.insert(0, proj_name)
+        return " > ".join(path_parts)
 
 def get_favorites():
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("""SELECT d.id, d.name, d.status, d.description, d.tags, 
-                                 MAX(v.version_num) as version, MAX(v.uploaded_at) as updated, 
-                                 d.locked_by, d.project_id, p.name as project_name,
-                                 d.folder_id, uf.created_at as favorited_at
-                          FROM user_favorites uf
-                          JOIN documents d ON uf.document_id = d.id
-                          JOIN projects p ON d.project_id = p.id
-                          LEFT JOIN versions v ON d.id = v.document_id
-                          WHERE uf.username=? AND d.deleted_at IS NULL
-                          GROUP BY d.id
-                          ORDER BY uf.created_at DESC""",
-                      (st.session_state.username,))
+        query = """
+            SELECT 'doc' as item_type, d.id as item_id, d.name, d.status, d.description, d.tags, 
+                   MAX(v.version_num) as version, MAX(v.uploaded_at) as updated, 
+                   d.locked_by, d.project_id, p.name as project_name, d.folder_id, uf.created_at as favorited_at
+            FROM user_favorites uf
+            JOIN documents d ON uf.item_id = d.id
+            JOIN projects p ON d.project_id = p.id
+            LEFT JOIN versions v ON d.id = v.document_id
+            WHERE uf.username=? AND uf.item_type='doc' AND d.deleted_at IS NULL
+            GROUP BY d.id
+            
+            UNION ALL
+            
+            SELECT 'folder' as item_type, f.id as item_id, f.name, NULL as status, NULL as description, NULL as tags,
+                   NULL as version, f.created_at as updated, NULL as locked_by, f.project_id, p.name as project_name, 
+                   f.parent_folder_id as parent_folder_id, uf.created_at as favorited_at
+            FROM user_favorites uf
+            JOIN folders f ON uf.item_id = f.id
+            JOIN projects p ON f.project_id = p.id
+            WHERE uf.username=? AND uf.item_type='folder' AND f.deleted_at IS NULL
+            
+            ORDER BY favorited_at DESC
+        """
+        cursor.execute(query, (st.session_state.username, st.session_state.username))
         return cursor.fetchall()
 
 def get_recent():
@@ -885,7 +930,7 @@ def render_document_card(doc, context_project_name, context_folder_name=None, sh
         st.session_state[recent_key] = True
         
     status_cfg = STATUS_CONFIG.get(doc_status, {"icon": "📄", "color": "#94a3b8"})
-    fav_mark = "⭐" if is_favorite(doc_id) else ""
+    fav_mark = "⭐" if is_favorite('doc', doc_id) else ""
     lock_badge = f'<span class="locked-badge">🔒 {doc_locked_by}</span>' if doc_locked_by else ""
     
     c_checkbox, c_icon, c_name, c_status, c_ver, c_menu = st.columns([0.04, 0.04, 0.50, 0.15, 0.10, 0.08])
@@ -930,10 +975,10 @@ def render_document_card(doc, context_project_name, context_folder_name=None, sh
                                          use_container_width=True):
                         add_to_recent(doc_id)
             
-            is_fav = is_favorite(doc_id)
+            is_fav = is_favorite('doc', doc_id)
             if st.button("⭐ Убрать из избранного" if is_fav else "⭐ В избранное",
                         key=f"pop_fav_{doc_id}", use_container_width=True):
-                toggle_favorite(doc_id)
+                toggle_favorite('doc', doc_id)
                 add_to_recent(doc_id)
                 st.rerun()
             
@@ -1176,14 +1221,14 @@ def render_bulk_actions_panel(project_id, folder_id, project_name, folder_name):
 # КОМПАКТНАЯ КАРТОЧКА
 # ==========================================
 def render_compact_doc_card(doc):
-    doc_id = get_val(doc, 'id', 0)
-    doc_name = str(get_val(doc, 'name', 1) or "")
-    doc_status = get_val(doc, 'status', 2)
-    doc_version = get_val(doc, 'version', 5)
-    doc_updated = get_val(doc, 'updated', 6)
-    project_name = str(get_val(doc, 'project_name', 9) or "")
-    project_id = get_val(doc, 'project_id', 8)
-    folder_id = get_val(doc, 'folder_id', 10)
+    doc_id = get_val(doc, 'item_id', 1)
+    doc_name = str(get_val(doc, 'name', 2) or "")
+    doc_status = get_val(doc, 'status', 3)
+    doc_version = get_val(doc, 'version', 6)
+    doc_updated = get_val(doc, 'updated', 7)
+    project_name = str(get_val(doc, 'project_name', 10) or "")
+    project_id = get_val(doc, 'project_id', 9)
+    folder_id = get_val(doc, 'folder_id', 11)
     status_cfg = STATUS_CONFIG.get(doc_status, {"icon": "📄", "color": "#94a3b8"})
     
     st.markdown(f"""
@@ -1208,6 +1253,32 @@ def render_compact_doc_card(doc):
         else:
             st.session_state.current_folder_id = None
             st.session_state.current_view = "project"
+        st.session_state.doc_limit = PAGE_SIZE
+        st.rerun()
+
+def render_compact_folder_card(folder):
+    folder_id = get_val(folder, 'item_id', 1)
+    folder_name = str(get_val(folder, 'name', 2) or "")
+    project_id = get_val(folder, 'project_id', 9)
+    full_path = get_folder_full_path(folder_id)
+    
+    st.markdown(f"""
+    <div class="recent-card">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+            <div>
+                <div style="font-weight:600; color:#1e293b;">📂 {folder_name}</div>
+                <div style="font-size:12px; color:#64748b; margin-top:2px;">
+                    📁 {full_path}
+                </div>
+            </div>
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
+    
+    if st.button(f"📂 Перейти в папку", key=f"go_folder_{folder_id}", use_container_width=True):
+        st.session_state.current_project_id = project_id
+        st.session_state.current_folder_id = folder_id
+        st.session_state.current_view = "folder"
         st.session_state.doc_limit = PAGE_SIZE
         st.rerun()
 
@@ -1305,7 +1376,6 @@ def render_main_screen():
             new_proj_name = st.text_input("Название проекта", key="new_proj_name")
         with col2:
             proj_color = st.color_picker("Цвет", value="#667eea", key="new_proj_color")
-        # ИСПРАВЛЕНО: здесь была синтаксическая ошибка из-за обрыва строки
         if st.button("🚀 Создать проект", use_container_width=True, type="primary"):
             if new_proj_name.strip():
                 with get_db() as conn:
@@ -1326,14 +1396,18 @@ def render_main_screen():
     
     st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
     
-    fav_docs = get_favorites()
+    fav_items = get_favorites()
     recent_docs = get_recent()
     
-    if fav_docs or recent_docs:
+    # Фильтруем только документы для блока "Недавние"
+    recent_docs_list = [item for item in fav_items if get_val(item, 'item_type', 0) == 'doc'] if False else get_recent()
+    
+    if fav_items or recent_docs:
         quick_col1, quick_col2 = st.columns(2)
         with quick_col1:
+            fav_docs = [item for item in fav_items if get_val(item, 'item_type', 0) == 'doc']
             if fav_docs:
-                st.markdown("### ⭐ Избранное")
+                st.markdown("### ⭐ Избранные документы")
                 for doc in fav_docs[:5]:
                     render_compact_doc_card(doc)
                 if len(fav_docs) > 5:
@@ -1453,15 +1527,20 @@ def render_main_screen():
 
 def render_favorites_screen():
     st.markdown("## ⭐ Избранное")
-    st.caption("Документы, которые вы добавили в избранное для быстрого доступа.")
+    st.caption("Сохраненные документы и папки для быстрого доступа.")
     st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
-    fav_docs = get_favorites()
-    if fav_docs:
-        st.caption(f"Всего в избранном: {len(fav_docs)}")
-        for doc in fav_docs:
-            render_compact_doc_card(doc)
+    
+    fav_items = get_favorites()
+    if fav_items:
+        st.caption(f"Всего в избранном: {len(fav_items)}")
+        for item in fav_items:
+            item_type = get_val(item, 'item_type', 0)
+            if item_type == 'doc':
+                render_compact_doc_card(item)
+            elif item_type == 'folder':
+                render_compact_folder_card(item)
     else:
-        st.info("⭐ В избранном пока пусто. Нажмите '⭐' в меню документа (⋮), чтобы добавить его сюда.")
+        st.info("⭐ В избранном пока пусто. Добавьте документы через меню (⋮) или папки через заголовок папки.")
 
 def render_recent_screen():
     st.markdown("## 🕒 Недавние документы")
@@ -1610,13 +1689,27 @@ def render_folder_screen():
         project = cursor.fetchone()
     proj_name = get_val(project, 'name', 0)
     proj_color = get_val(project, 'color', 1)
+    
+    # Заголовок папки с кнопкой избранного
+    is_fav_folder = is_favorite('folder', st.session_state.current_folder_id)
+    fav_btn_label = "⭐ Убрать из избранного" if is_fav_folder else "☆ Добавить папку в избранное"
+    
     st.markdown(f"""
     <div style="background: linear-gradient(135deg, {proj_color} 0%, {proj_color}cc 100%;
                 padding: 24px; border-radius: 12px; color: white; margin-bottom: 20px;">
-        <h2 style="margin: 0; color: white;">📂 {folder_name}</h2>
-        <p style="margin: 8px 0 0 0; opacity: 0.9;">в проекте «{proj_name}»</p>
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+            <div>
+                <h2 style="margin: 0; color: white;">📂 {folder_name}</h2>
+                <p style="margin: 8px 0 0 0; opacity: 0.9;">в проекте «{proj_name}»</p>
+            </div>
+        </div>
     </div>
     """, unsafe_allow_html=True)
+    
+    if st.button(fav_btn_label, key=f"fav_folder_header_{st.session_state.current_folder_id}"):
+        toggle_favorite('folder', st.session_state.current_folder_id)
+        st.rerun()
+        
     render_breadcrumbs(project_name=proj_name, folder_id=st.session_state.current_folder_id, project_id=project_id)
     
     with get_db() as conn:
@@ -2015,7 +2108,6 @@ def main():
     elif st.session_state.current_view == "recent":
         render_recent_screen()
 
-# ИСПРАВЛЕНО: добавлены подчеркивания и правильная структура
 if __name__ == "__main__":
     if not st.session_state.logged_in:
         login()
