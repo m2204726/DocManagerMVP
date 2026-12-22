@@ -1,5 +1,7 @@
-   streamlit
-   pandas
-   openpyxl
-   bcrypt
-   streamlit-pdf-viewer
+streamlit
+pandas
+openpyxl
+bcrypt
+pypdf
+python-docx
+psycopg2-binary
