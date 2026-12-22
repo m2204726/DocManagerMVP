@@ -1268,6 +1268,40 @@ def render_compact_doc_card(doc):
         st.session_state.doc_limit = PAGE_SIZE
         st.rerun()
 
+def render_compact_project_card(project):
+    project_id = get_val(project, 'item_id', 1)
+    project_name = str(get_val(project, 'name', 2) or "")
+    project_color = get_val(project, 'project_color', 13) or "#667eea"
+    
+    # Получаем статистику проекта
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) FROM documents WHERE project_id=? AND deleted_at IS NULL", (project_id,))
+        doc_count = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(*) FROM folders WHERE project_id=? AND deleted_at IS NULL", (project_id,))
+        folder_count = cursor.fetchone()[0]
+    
+    st.markdown(f"""
+    <div class="recent-card" style="border-left: 4px solid {project_color};">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+            <div>
+                <div style="font-weight:600; color:#1e293b;">📁 {project_name}</div>
+                <div style="font-size:12px; color:#64748b; margin-top:2px;">
+                    📄 {doc_count} документов · 📂 {folder_count} папок
+                </div>
+            </div>
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
+    
+    if st.button(f"📂 Открыть проект", key=f"go_project_{project_id}", use_container_width=True):
+        st.session_state.current_project_id = project_id
+        st.session_state.current_folder_id = None
+        st.session_state.current_view = "project"
+        st.session_state.doc_limit = PAGE_SIZE
+        st.session_state.selected_docs = set()
+        st.rerun()
+
 def render_compact_folder_card(folder):
     folder_id = get_val(folder, 'item_id', 1)
     folder_name = str(get_val(folder, 'name', 2) or "")
@@ -1411,6 +1445,46 @@ def render_main_screen():
     fav_items = get_favorites()
     recent_docs = get_recent()
     
+    # Разделяем избранное по типам
+    fav_projects = [item for item in fav_items if get_val(item, 'item_type', 0) == 'project']
+    fav_docs = [item for item in fav_items if get_val(item, 'item_type', 0) == 'doc']
+    
+    if fav_projects or fav_docs or recent_docs:
+        # Избранные проекты — отдельным блоком сверху
+        if fav_projects:
+            st.markdown("### 📁 Избранные проекты")
+            proj_cols = st.columns(min(len(fav_projects), 3))
+            for idx, proj in enumerate(fav_projects[:6]):
+                with proj_cols[idx % 3]:
+                    render_compact_project_card(proj)
+            if len(fav_projects) > 6:
+                if st.button(f"Показать все проекты ({len(fav_projects)})", key="show_all_fav_projects", use_container_width=True):
+                    st.session_state.current_view = "favorites"
+                    st.rerun()
+            st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
+        
+        # Избранные документы и недавние — в две колонки
+        quick_col1, quick_col2 = st.columns(2)
+        with quick_col1:
+            if fav_docs:
+                st.markdown("### ⭐ Избранные документы")
+                for doc in fav_docs[:5]:
+                    render_compact_doc_card(doc)
+                if len(fav_docs) > 5:
+                    if st.button(f"Показать все ({len(fav_docs)})", key="show_all_fav", use_container_width=True):
+                        st.session_state.current_view = "favorites"
+                        st.rerun()
+        with quick_col2:
+            if recent_docs:
+                st.markdown("### 🕒 Недавние документы")
+                for doc in recent_docs[:5]:
+                    render_compact_doc_card(doc)
+                if len(recent_docs) > 5:
+                    if st.button(f"Показать все ({len(recent_docs)})", key="show_all_recent", use_container_width=True):
+                        st.session_state.current_view = "recent"
+                        st.rerun()
+        st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
+    
     # Фильтруем только документы для блока "Недавние"
     recent_docs_list = [item for item in fav_items if get_val(item, 'item_type', 0) == 'doc'] if False else get_recent()
     
@@ -1539,20 +1613,36 @@ def render_main_screen():
 
 def render_favorites_screen():
     st.markdown("## ⭐ Избранное")
-    st.caption("Сохраненные документы и папки для быстрого доступа.")
+    st.caption("Сохраненные проекты, папки и документы для быстрого доступа.")
     st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
     
     fav_items = get_favorites()
     if fav_items:
         st.caption(f"Всего в избранном: {len(fav_items)}")
-        for item in fav_items:
-            item_type = get_val(item, 'item_type', 0)
-            if item_type == 'doc':
-                render_compact_doc_card(item)
-            elif item_type == 'folder':
+        
+        # Группируем по типам
+        fav_projects = [item for item in fav_items if get_val(item, 'item_type', 0) == 'project']
+        fav_folders = [item for item in fav_items if get_val(item, 'item_type', 0) == 'folder']
+        fav_docs = [item for item in fav_items if get_val(item, 'item_type', 0) == 'doc']
+        
+        if fav_projects:
+            st.subheader("📁 Избранные проекты")
+            for item in fav_projects:
+                render_compact_project_card(item)
+            st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
+        
+        if fav_folders:
+            st.subheader("📂 Избранные папки")
+            for item in fav_folders:
                 render_compact_folder_card(item)
+            st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
+        
+        if fav_docs:
+            st.subheader("📄 Избранные документы")
+            for item in fav_docs:
+                render_compact_doc_card(item)
     else:
-        st.info("⭐ В избранном пока пусто. Добавьте документы через меню (⋮) или папки через заголовок папки.")
+        st.info("⭐ В избранном пока пусто. Добавьте проекты, папки или документы через соответствующие кнопки.")
 
 def render_recent_screen():
     st.markdown("## 🕒 Недавние документы")
@@ -1577,12 +1667,28 @@ def render_project_screen():
         return
     proj_name = get_val(project, 'name', 0)
     proj_color = get_val(project, 'color', 1)
+    proj_name = get_val(project, 'name', 0)
+    proj_color = get_val(project, 'color', 1)
+    
+    # Кнопка избранного для проекта
+    is_fav_project = is_favorite('project', st.session_state.current_project_id)
+    fav_btn_label = "⭐ Убрать проект из избранного" if is_fav_project else "☆ Добавить проект в избранное"
+    
     st.markdown(f"""
-    <div style="background: linear-gradient(135deg, {proj_color} 0%, {proj_color}cc 100%;
+    <div style="background: linear-gradient(135deg, {proj_color} 0%, {proj_color}cc 100%);
                 padding: 24px; border-radius: 12px; color: white; margin-bottom: 20px;">
-        <h2 style="margin: 0; color: white;">📁 {proj_name}</h2>
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+            <div>
+                <h2 style="margin: 0; color: white;">📁 {proj_name}</h2>
+                <p style="margin: 8px 0 0 0; opacity: 0.9;">Управление документами проекта</p>
+            </div>
+        </div>
     </div>
     """, unsafe_allow_html=True)
+    
+    if st.button(fav_btn_label, key=f"fav_project_header_{st.session_state.current_project_id}"):
+        toggle_favorite('project', st.session_state.current_project_id)
+        st.rerun()
     render_breadcrumbs(project_name=proj_name, project_id=st.session_state.current_project_id)
     
     with get_db() as conn:
