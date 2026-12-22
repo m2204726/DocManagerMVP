@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 import uuid
 from contextlib import contextmanager
 import pandas as pd
-import bcrypt  # Перенесен наверх для надежности
+import bcrypt
 
 # ==========================================
 # КОНФИГУРАЦИЯ
@@ -81,7 +81,7 @@ def init_db():
                 (id INTEGER PRIMARY KEY, username TEXT, document_id INTEGER,
                 accessed_at TEXT, UNIQUE(username, document_id))''')
             
-            # МИГРАЦИИ: Выполняем только для SQLite, так как PRAGMA не работает в PostgreSQL
+            # МИГРАЦИИ: Только для SQLite (PRAGMA не работает в PostgreSQL)
             if not DB_URL or not str(DB_URL).startswith("postgres"):
                 def ensure_column(table_name, column_name, column_type):
                     cursor.execute(f"PRAGMA table_info({table_name})")
@@ -107,8 +107,8 @@ def init_db():
                 hashed_password = bcrypt.hashpw('1234'.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
                 cursor.execute("INSERT INTO users (username, password, role) VALUES ('admin', ?, 'admin')", (hashed_password,))
             else:
-                admin_id = get_val(admin_user, 'id', 0)
-                stored_pwd = get_val(admin_user, 'password', 1)
+                admin_id = admin_user[0]
+                stored_pwd = admin_user[1]
                 if stored_pwd and not str(stored_pwd).startswith('$2b$'):
                     hashed_password = bcrypt.hashpw(str(stored_pwd).encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
                     cursor.execute("UPDATE users SET password=? WHERE id=?", (hashed_password, admin_id))
@@ -118,18 +118,16 @@ def init_db():
                 cursor.execute("INSERT INTO projects (name, color, created_at) VALUES ('Общий проект', '#667eea', ?)",
                               (datetime.now().isoformat(),))
             
-            # Автоочистка корзины старше 30 дней
             cutoff = (datetime.now() - timedelta(days=TRASH_RETENTION_DAYS)).isoformat()
             cursor.execute("SELECT id FROM documents WHERE deleted_at IS NOT NULL AND deleted_at < ?", (cutoff,))
             old_docs = cursor.fetchall()
             for doc in old_docs:
-                doc_id = get_val(doc, 'id', 0)
+                doc_id = doc[0]
                 cursor.execute("SELECT file_path FROM versions WHERE document_id=?", (doc_id,))
                 for v in cursor.fetchall():
-                    f_path = get_val(v, 'file_path', 0)
-                    if os.path.exists(f_path):
+                    if os.path.exists(v[0]):
                         try:
-                            os.remove(f_path)
+                            os.remove(v[0])
                         except:
                             pass
                 cursor.execute("DELETE FROM versions WHERE document_id=?", (doc_id,))
@@ -201,7 +199,7 @@ def get_folder_depth(folder_id):
             cursor.execute("SELECT parent_folder_id FROM folders WHERE id=? AND deleted_at IS NULL", (current_id,))
             result = cursor.fetchone()
             if result:
-                current_id = get_val(result, 'parent_folder_id', 0)
+                current_id = result[0] if isinstance(result, tuple) else result['parent_folder_id']
                 depth += 1
             else:
                 break
@@ -219,7 +217,7 @@ def get_ancestor_path(folder_id):
             cursor.execute("SELECT parent_folder_id FROM folders WHERE id=? AND deleted_at IS NULL", (current,))
             res = cursor.fetchone()
             if res:
-                current = get_val(res, 'parent_folder_id', 0)
+                current = res[0] if isinstance(res, tuple) else res['parent_folder_id']
             else:
                 break
     return path
@@ -235,9 +233,9 @@ def get_breadcrumb_chain(folder_id):
             cursor.execute("SELECT id, name, parent_folder_id FROM folders WHERE id=? AND deleted_at IS NULL", (current,))
             res = cursor.fetchone()
             if res:
-                fid = get_val(res, 'id', 0)
-                fname = get_val(res, 'name', 1)
-                pid = get_val(res, 'parent_folder_id', 2)
+                fid = res[0] if isinstance(res, tuple) else res['id']
+                fname = res[1] if isinstance(res, tuple) else res['name']
+                pid = res[2] if isinstance(res, tuple) else res['parent_folder_id']
                 chain.append((fid, fname))
                 current = pid
             else:
@@ -404,7 +402,7 @@ def render_file_preview(file_path, doc_name, doc_id=None):
     ext = get_file_ext(file_path)
     
     if ext in IMAGE_EXTENSIONS:
-        st.image(file_path, caption=doc_name, use_container_width=True) # ИСПРАВЛЕНО: use_column_width устарел
+        st.image(file_path, caption=doc_name, use_container_width=True)
         if doc_id: add_to_recent(doc_id)
         return
     
@@ -1307,114 +1305,573 @@ def render_main_screen():
             new_proj_name = st.text_input("Название проекта", key="new_proj_name")
         with col2:
             proj_color = st.color_picker("Цвет", value="#667eea", key="new_proj_color")
-        if st.button("🚀 Создать проект", use_container_width=True, type="":
-        st.markdown("## 🗑️ Корзина")
-        st.caption(f"Удалённые элементы хранятся {TRASH_RETENTION_DAYS} дней, затем автоматически очищаются.")
+        # ИСПРАВЛЕНО: здесь была синтаксическая ошибка из-за обрыва строки
+        if st.button("🚀 Создать проект", use_container_width=True, type="primary"):
+            if new_proj_name.strip():
+                with get_db() as conn:
+                    cursor = conn.cursor()
+                    cursor.execute("SELECT name FROM projects WHERE name=?", (new_proj_name.strip(),))
+                    if cursor.fetchone():
+                        st.error("Проект с таким названием уже существует!")
+                    else:
+                        cursor.execute("INSERT INTO projects (name, color, created_at) VALUES (?, ?, ?)",
+                                       (new_proj_name.strip(), proj_color, datetime.now().isoformat()))
+                        conn.commit()
+                log_activity("создал проект", project_name=new_proj_name.strip())
+                get_all_projects.clear()
+                st.success(f"✅ Проект '{new_proj_name.strip()}' создан!")
+                st.rerun()
+            else:
+                st.warning("Введите название")
+    
+    st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
+    
+    fav_docs = get_favorites()
+    recent_docs = get_recent()
+    
+    if fav_docs or recent_docs:
+        quick_col1, quick_col2 = st.columns(2)
+        with quick_col1:
+            if fav_docs:
+                st.markdown("### ⭐ Избранное")
+                for doc in fav_docs[:5]:
+                    render_compact_doc_card(doc)
+                if len(fav_docs) > 5:
+                    if st.button(f"Показать все ({len(fav_docs)})", key="show_all_fav", use_container_width=True):
+                        st.session_state.current_view = "favorites"
+                        st.rerun()
+        with quick_col2:
+            if recent_docs:
+                st.markdown("### 🕒 Недавние документы")
+                for doc in recent_docs[:5]:
+                    render_compact_doc_card(doc)
+                if len(recent_docs) > 5:
+                    if st.button(f"Показать все ({len(recent_docs)})", key="show_all_recent", use_container_width=True):
+                        st.session_state.current_view = "recent"
+                        st.rerun()
         st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
-        
-        with get_db() as conn:
-            cursor = conn.cursor()
-            cursor.execute("""SELECT d.id, d.name, d.deleted_at, d.project_id, p.name as project_name
-                              FROM documents d JOIN projects p ON d.project_id = p.id
-                              WHERE d.deleted_at IS NOT NULL ORDER BY d.deleted_at DESC""")
-            deleted_docs = cursor.fetchall()
-            cursor.execute("""SELECT f.id, f.name, f.deleted_at, p.name as project_name
-                              FROM folders f JOIN projects p ON f.project_id = p.id
-                              WHERE f.deleted_at IS NOT NULL ORDER BY f.deleted_at DESC""")
-            deleted_folders = cursor.fetchall()
-        
-        if deleted_folders:
-            st.subheader("📂 Удалённые папки")
-            for f in deleted_folders:
-                fid = get_val(f, 'id', 0)
-                fname = get_val(f, 'name', 1)
-                fdate = get_val(f, 'deleted_at', 2)
-                pname = get_val(f, 'project_name', 3)
-                col1, col2, col3, col4 = st.columns([3, 2, 1, 1])
-                with col1:
-                    st.markdown(f"📂 **{fname}**")
-                    st.caption(f"Проект: {pname} · Удалено: {format_date(fdate)}")
-                with col2:
-                    days_left = TRASH_RETENTION_DAYS - (datetime.now() - datetime.fromisoformat(fdate)).days
-                    st.caption(f"⏳ Осталось дней: {max(0, days_left)}")
-                with col3:
-                    if st.button("♻️ Восстановить", key=f"restore_f_{fid}"):
+    
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) FROM projects")
+        total_projects = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(*) FROM documents WHERE deleted_at IS NULL")
+        total_docs = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(*) FROM folders WHERE deleted_at IS NULL")
+        total_folders = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(*) FROM versions")
+        total_versions = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(*) FROM documents WHERE deleted_at IS NOT NULL")
+        trash_count = cursor.fetchone()[0]
+
+    mcol1, mcol2, mcol3, mcol4, mcol5 = st.columns(5)
+    with mcol1:
+        st.metric("📁 Проектов", total_projects)
+    with mcol2:
+        st.metric("📂 Папок", total_folders)
+    with mcol3:
+        st.metric("📄 Документов", total_docs)
+    with mcol4:
+        st.metric("📊 Версий", total_versions)
+    with mcol5:
+        st.metric("🗑️ В корзине", trash_count)
+    
+    st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
+    
+    projects = get_all_projects()
+    if projects:
+        st.subheader("📊 Ваши проекты")
+        for proj in projects:
+            proj_id = get_val(proj, 'id', 0)
+            proj_name = get_val(proj, 'name', 1)
+            proj_color = get_val(proj, 'color', 2)
+            doc_count = get_val(proj, 'doc_count', 4)
+            folder_count = get_val(proj, 'folder_count', 5)
+            last_update = get_val(proj, 'last_update', 6)
+            st.markdown(f"""
+            <div class="project-card" style="border-left: 4px solid {proj_color}; margin-bottom: 12px;">
+                <div style="display: flex; justify-content: space-between; align-items: center;">
+                    <div>
+                        <h3 style="margin:0; color:#1e293b;">📁 {proj_name}</h3>
+                        <p style="margin:4px 0 0 0; color:#64748b; font-size:13px;">
+                            📄 {doc_count} документов · 📂 {folder_count} папок · 📅 Обновлено: {format_date(last_update)}
+                        </p>
+                    </div>
+                </div>
+            </div>
+            """, unsafe_allow_html=True)
+            col_open, col_manage = st.columns([1, 5])
+            with col_open:
+                if st.button(f"📂 Открыть", key=f"open_proj_{proj_id}", use_container_width=True, type="primary"):
+                    st.session_state.current_view = "project"
+                    st.session_state.current_project_id = proj_id
+                    st.session_state.current_folder_id = None
+                    st.session_state.search_query = ""
+                    st.session_state.selected_docs = set()
+                    st.session_state.doc_limit = PAGE_SIZE
+                    st.rerun()
+            with col_manage:
+                with st.expander("⚙️ Управление проектом"):
+                    mc1, mc2, mc3 = st.columns(3)
+                    with mc1:
+                        new_name = st.text_input("Новое название", value=proj_name, key=f"rename_proj_{proj_id}")
+                    with mc2:
+                        new_color = st.color_picker("Новый цвет", value=proj_color or "#667eea", key=f"color_proj_{proj_id}")
+                    with mc3:
+                        st.markdown("<br>", unsafe_allow_html=True)
+                        if st.button("💾 Сохранить", key=f"save_proj_{proj_id}", use_container_width=True):
+                            if new_name.strip() and new_name.strip() != proj_name:
+                                with get_db() as conn:
+                                    cursor = conn.cursor()
+                                    cursor.execute("UPDATE projects SET name=?, color=? WHERE id=?", (new_name.strip(), new_color, proj_id))
+                                    conn.commit()
+                                log_activity("обновил проект", project_name=new_name.strip())
+                                st.success("Проект обновлён!")
+                                st.rerun()
+                    if st.button(f"🗑️ Удалить проект '{proj_name}'", key=f"del_proj_{proj_id}", type="primary"):
                         with get_db() as conn:
                             cursor = conn.cursor()
-                            cursor.execute("UPDATE folders SET deleted_at=NULL WHERE id=?", (fid,))
-                            def restore_subfolders(parent_id):
-                                cursor.execute("SELECT id FROM folders WHERE parent_folder_id=? AND deleted_at IS NOT NULL", (parent_id,))
-                                for s in cursor.fetchall():
-                                    sid = get_val(s, 'id', 0)
-                                    cursor.execute("UPDATE folders SET deleted_at=NULL WHERE id=?", (sid,))
-                                    restore_subfolders(sid)
-                            restore_subfolders(fid)
-                            cursor.execute("UPDATE documents SET deleted_at=NULL WHERE folder_id=?", (fid,))
+                            cursor.execute("SELECT file_path FROM versions v JOIN documents d ON v.document_id=d.id WHERE d.project_id=?", (proj_id,))
+                            files = cursor.fetchall()
+                            for f in files:
+                                f_path = get_val(f, 'file_path', 0)
+                                if os.path.exists(f_path):
+                                    os.remove(f_path)
+                            cursor.execute("DELETE FROM versions WHERE document_id IN (SELECT id FROM documents WHERE project_id=?)", (proj_id,))
+                            cursor.execute("DELETE FROM documents WHERE project_id=?", (proj_id,))
+                            cursor.execute("DELETE FROM folders WHERE project_id=?", (proj_id,))
+                            cursor.execute("DELETE FROM projects WHERE id=?", (proj_id,))
                             conn.commit()
+                        log_activity("удалил проект", project_name=proj_name)
+                        get_all_projects.clear()
+                        get_all_tags.clear()
+                        st.success(f"Проект '{proj_name}' удалён!")
                         st.rerun()
-                with col4:
-                    if st.button("❌ Удалить навсегда", key=f"perm_del_f_{fid}", type="primary"):
+            st.markdown("")
+    else:
+        st.info("Пока нет проектов. Создайте первый проект! 🚀")
+
+def render_favorites_screen():
+    st.markdown("## ⭐ Избранное")
+    st.caption("Документы, которые вы добавили в избранное для быстрого доступа.")
+    st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
+    fav_docs = get_favorites()
+    if fav_docs:
+        st.caption(f"Всего в избранном: {len(fav_docs)}")
+        for doc in fav_docs:
+            render_compact_doc_card(doc)
+    else:
+        st.info("⭐ В избранном пока пусто. Нажмите '⭐' в меню документа (⋮), чтобы добавить его сюда.")
+
+def render_recent_screen():
+    st.markdown("## 🕒 Недавние документы")
+    st.caption("Последние 10 документов, с которыми вы работали.")
+    st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
+    recent_docs = get_recent()
+    if recent_docs:
+        for doc in recent_docs:
+            render_compact_doc_card(doc)
+    else:
+        st.info("🕒 Пока нет недавних документов. Начните работу с документами, и они появятся здесь.")
+
+def render_project_screen():
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT name, color FROM projects WHERE id=?", (st.session_state.current_project_id,))
+        project = cursor.fetchone()
+    if not project:
+        st.error("Проект не найден")
+        st.session_state.current_view = "main"
+        st.rerun()
+        return
+    proj_name = get_val(project, 'name', 0)
+    proj_color = get_val(project, 'color', 1)
+    st.markdown(f"""
+    <div style="background: linear-gradient(135deg, {proj_color} 0%, {proj_color}cc 100%;
+                padding: 24px; border-radius: 12px; color: white; margin-bottom: 20px;">
+        <h2 style="margin: 0; color: white;">📁 {proj_name}</h2>
+    </div>
+    """, unsafe_allow_html=True)
+    render_breadcrumbs(project_name=proj_name, project_id=st.session_state.current_project_id)
+    
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) FROM folders WHERE project_id=? AND deleted_at IS NULL", (st.session_state.current_project_id,))
+        folder_count = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(*) FROM documents WHERE project_id=? AND deleted_at IS NULL", (st.session_state.current_project_id,))
+        doc_count = cursor.fetchone()[0]
+    pm1, pm2 = st.columns(2)
+    with pm1:
+        st.metric("📂 Папок", folder_count)
+    with pm2:
+        st.metric("📄 Документов", doc_count)
+    st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
+    
+    col_action1, col_action2 = st.columns(2)
+    with col_action1:
+        with st.expander("➕ Создать папку", expanded=False):
+            new_folder_name = st.text_input("Название папки", key="new_folder_proj")
+            if st.button("📂 Создать папку", use_container_width=True, type="primary"):
+                if new_folder_name.strip():
+                    with get_db() as conn:
+                        cursor = conn.cursor()
+                        cursor.execute("INSERT INTO folders (project_id, parent_folder_id, name, created_at, created_by) VALUES (?, NULL, ?, ?, ?)",
+                                       (st.session_state.current_project_id, new_folder_name.strip(), datetime.now().isoformat(), st.session_state.username))
+                        conn.commit()
+                    log_activity("создал папку", project_name=proj_name, folder_name=new_folder_name.strip())
+                    get_all_projects.clear()
+                    st.success(f"✅ Папка '{new_folder_name.strip()}' создана!")
+                    st.rerun()
+    with col_action2:
+        render_upload_section(st.session_state.current_project_id, None, proj_name, None)
+    
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""SELECT f.id, f.name,
+                          (SELECT COUNT(*) FROM folders sf WHERE sf.parent_folder_id=f.id AND sf.deleted_at IS NULL) as subfolder_count,
+                          (SELECT COUNT(*) FROM documents d WHERE d.folder_id=f.id AND d.deleted_at IS NULL) as doc_count
+                          FROM folders f WHERE f.project_id=? AND f.parent_folder_id IS NULL AND f.deleted_at IS NULL ORDER BY name""",
+                       (st.session_state.current_project_id,))
+        folders = cursor.fetchall()
+    if folders:
+        st.subheader("📂 Папки")
+        cols = st.columns(3)
+        for idx, folder in enumerate(folders):
+            folder_id = get_val(folder, 'id', 0)
+            folder_name = get_val(folder, 'name', 1)
+            sub_count = get_val(folder, 'subfolder_count', 2)
+            doc_count_f = get_val(folder, 'doc_count', 3)
+            with cols[idx % 3]:
+                st.markdown(f"""
+                <div style="background: white; border: 1px solid #e2e8f0; border-radius: 10px; padding: 16px; margin-bottom: 8px;">
+                    <div style="font-size: 16px; font-weight: 600;">📂 {folder_name}</div>
+                    <div style="font-size: 12px; color: #64748b; margin-top: 4px;">
+                        📁 {sub_count} подпапок · 📄 {doc_count_f} документов
+                    </div>
+                </div>
+                """, unsafe_allow_html=True)
+                open_col, move_col = st.columns(2)
+                with open_col:
+                    if st.button(f"Открыть", key=f"open_folder_{folder_id}", use_container_width=True):
+                        st.session_state.current_view = "folder"
+                        st.session_state.current_folder_id = folder_id
+                        st.session_state.search_query = ""
+                        st.session_state.selected_docs = set()
+                        st.session_state.doc_limit = PAGE_SIZE
+                        st.rerun()
+                with move_col:
+                    if st.button(f"📦 Переместить", key=f"move_folder_{folder_id}", use_container_width=True):
+                        move_folder_dialog(folder_id, folder_name, st.session_state.current_project_id)
+    st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
+    render_search_filters(st.session_state.current_project_id, None)
+    st.markdown("##### 📄 Документы в корне проекта")
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""SELECT d.id, d.name, d.status, d.description, d.tags, MAX(v.version_num) as version, MAX(v.uploaded_at) as updated, d.locked_by
+                          FROM documents d
+                          LEFT JOIN versions v ON d.id = v.document_id
+                          WHERE d.project_id=? AND d.folder_id IS NULL AND d.deleted_at IS NULL
+                          GROUP BY d.id""", (st.session_state.current_project_id,))
+        docs = cursor.fetchall()
+    filtered_docs = filter_documents(docs, st.session_state.search_query, st.session_state.filter_status, st.session_state.sort_by)
+    
+    display_docs = filtered_docs[:st.session_state.doc_limit]
+    if display_docs:
+        st.caption(f"Показано {len(display_docs)} из {len(filtered_docs)}")
+        for doc in display_docs:
+            render_document_card(doc, proj_name, None, show_checkbox=True)
+        if len(filtered_docs) > st.session_state.doc_limit:
+            remaining = len(filtered_docs) - st.session_state.doc_limit
+            if st.button(f"📄 Показать ещё ({remaining} осталось)", use_container_width=True):
+                st.session_state.doc_limit += PAGE_SIZE
+                st.rerun()
+        render_bulk_actions_panel(st.session_state.current_project_id, None, proj_name, None)
+    elif docs:
+        st.info("🔍 Нет документов по фильтрам")
+    else:
+        st.info("В корне проекта пока нет документов")
+
+def render_folder_screen():
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT name, project_id, parent_folder_id FROM folders WHERE id=? AND deleted_at IS NULL",
+                       (st.session_state.current_folder_id,))
+        folder = cursor.fetchone()
+    if not folder:
+        st.error("Папка не найдена")
+        st.session_state.current_view = "main"
+        st.rerun()
+        return
+    folder_name = get_val(folder, 'name', 0)
+    project_id = get_val(folder, 'project_id', 1)
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT name, color FROM projects WHERE id=?", (project_id,))
+        project = cursor.fetchone()
+    proj_name = get_val(project, 'name', 0)
+    proj_color = get_val(project, 'color', 1)
+    st.markdown(f"""
+    <div style="background: linear-gradient(135deg, {proj_color} 0%, {proj_color}cc 100%;
+                padding: 24px; border-radius: 12px; color: white; margin-bottom: 20px;">
+        <h2 style="margin: 0; color: white;">📂 {folder_name}</h2>
+        <p style="margin: 8px 0 0 0; opacity: 0.9;">в проекте «{proj_name}»</p>
+    </div>
+    """, unsafe_allow_html=True)
+    render_breadcrumbs(project_name=proj_name, folder_id=st.session_state.current_folder_id, project_id=project_id)
+    
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) FROM folders WHERE parent_folder_id=? AND deleted_at IS NULL", (st.session_state.current_folder_id,))
+        sub_count = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(*) FROM documents WHERE folder_id=? AND deleted_at IS NULL", (st.session_state.current_folder_id,))
+        doc_count = cursor.fetchone()[0]
+    fm1, fm2 = st.columns(2)
+    with fm1:
+        st.metric("📂 Подпапок", sub_count)
+    with fm2:
+        st.metric("📄 Документов", doc_count)
+    st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
+    
+    with st.expander("⚙️ Управление папкой", expanded=False):
+        uc1, uc2, uc3 = st.columns(3)
+        with uc1:
+            new_folder_name = st.text_input("Новое название", value=folder_name, key="rename_folder")
+            if st.button("✏️ Переименовать", key="rename_folder_btn", use_container_width=True):
+                if new_folder_name.strip() and new_folder_name.strip() != folder_name:
+                    with get_db() as conn:
+                        cursor = conn.cursor()
+                        cursor.execute("UPDATE folders SET name=? WHERE id=?", (new_folder_name.strip(), st.session_state.current_folder_id))
+                        conn.commit()
+                    log_activity("переименовал папку", project_name=proj_name, folder_name=f"{folder_name} → {new_folder_name.strip()}")
+                    st.success(f"Папка переименована!")
+                    st.rerun()
+        with uc2:
+            st.markdown("<br>", unsafe_allow_html=True)
+            if st.button("📦 Переместить папку", key="move_current_folder", use_container_width=True):
+                move_folder_dialog(st.session_state.current_folder_id, folder_name, project_id)
+        with uc3:
+            st.markdown("<br>", unsafe_allow_html=True)
+            if st.button(f"🗑️ В корзину", key="del_folder", type="primary", use_container_width=True):
+                with get_db() as conn:
+                    cursor = conn.cursor()
+                    now = datetime.now().isoformat()
+                    def soft_delete_folder(fid):
+                        cursor.execute("SELECT id FROM folders WHERE parent_folder_id=? AND deleted_at IS NULL", (fid,))
+                        for s in cursor.fetchall():
+                            soft_delete_folder(get_val(s, 'id', 0))
+                        cursor.execute("UPDATE documents SET deleted_at=? WHERE folder_id=? AND deleted_at IS NULL", (now, fid))
+                        cursor.execute("UPDATE folders SET deleted_at=? WHERE id=?", (now, fid))
+                    soft_delete_folder(st.session_state.current_folder_id)
+                    conn.commit()
+                log_activity("переместил папку в корзину", project_name=proj_name, folder_name=folder_name)
+                st.session_state.current_view = "project"
+                st.session_state.current_project_id = project_id
+                st.session_state.current_folder_id = None
+                st.session_state.selected_docs = set()
+                get_all_projects.clear()
+                get_all_tags.clear()
+                st.success(f"Папка '{folder_name}' перемещена в корзину!")
+                st.rerun()
+    
+    current_depth = get_folder_depth(st.session_state.current_folder_id)
+    if current_depth < MAX_FOLDER_DEPTH:
+        col_action1, col_action2 = st.columns(2)
+        with col_action1:
+            with st.expander("➕ Создать подпапку", expanded=False):
+                new_subfolder_name = st.text_input("Название подпапки", key="new_subfolder")
+                if st.button("📂 Создать подпапку", use_container_width=True, type="primary"):
+                    if new_subfolder_name.strip():
                         with get_db() as conn:
                             cursor = conn.cursor()
-                            def perm_delete_folder(fid):
-                                cursor.execute("SELECT id FROM folders WHERE parent_folder_id=?", (fid,))
-                                for s in cursor.fetchall():
-                                    perm_delete_folder(get_val(s, 'id', 0))
-                                cursor.execute("SELECT id FROM documents WHERE folder_id=?", (fid,))
-                                for d in cursor.fetchall():
-                                    did = get_val(d, 'id', 0)
-                                    cursor.execute("SELECT file_path FROM versions WHERE document_id=?", (did,))
-                                    for v in cursor.fetchall():
-                                        if os.path.exists(get_val(v, 'file_path', 0)):
-                                            try: os.remove(get_val(v, 'file_path', 0))
-                                            except: pass
-                                    cursor.execute("DELETE FROM versions WHERE document_id=?", (did,))
-                                cursor.execute("DELETE FROM documents WHERE folder_id=?", (fid,))
-                                cursor.execute("DELETE FROM folders WHERE id=?", (fid,))
-                            perm_delete_folder(fid)
+                            cursor.execute("INSERT INTO folders (project_id, parent_folder_id, name, created_at, created_by) VALUES (?, ?, ?, ?, ?)",
+                                           (project_id, st.session_state.current_folder_id, new_subfolder_name.strip(),
+                                            datetime.now().isoformat(), st.session_state.username))
                             conn.commit()
+                        log_activity("создал папку", project_name=proj_name, folder_name=new_subfolder_name.strip())
+                        get_all_projects.clear()
+                        st.success(f"✅ Папка создана!")
                         st.rerun()
-        else:
-            st.info("📂 Удалённых папок нет")
-        
-        st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
-        
-        if deleted_docs:
-            st.subheader("📄 Удалённые документы")
-            for d in deleted_docs:
-                did = get_val(d, 'id', 0)
-                dname = get_val(d, 'name', 1)
-                ddate = get_val(d, 'deleted_at', 2)
-                pname = get_val(d, 'project_name', 3)
-                col1, col2, col3, col4 = st.columns([3, 2, 1, 1])
-                with col1:
-                    st.markdown(f"{get_file_icon(dname)} **{dname}**")
-                    st.caption(f"Проект: {pname} · Удалено: {format_date(ddate)}")
-                with col2:
-                    days_left = TRASH_RETENTION_DAYS - (datetime.now() - datetime.fromisoformat(ddate)).days
-                    st.caption(f"⏳ Осталось дней: {max(0, days_left)}")
-                with col3:
-                    if st.button("♻️ Восстановить", key=f"restore_d_{did}"):
-                        with get_db() as conn:
-                            cursor = conn.cursor()
-                            cursor.execute("UPDATE documents SET deleted_at=NULL WHERE id=?", (did,))
-                            conn.commit()
+        with col_action2:
+            render_upload_section(project_id, st.session_state.current_folder_id, proj_name, folder_name)
+    else:
+        st.warning(f"⚠️ Достигнут максимум вложенности ({MAX_FOLDER_DEPTH})")
+        render_upload_section(project_id, st.session_state.current_folder_id, proj_name, folder_name)
+    
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""SELECT f.id, f.name,
+                          (SELECT COUNT(*) FROM folders sf WHERE sf.parent_folder_id=f.id AND sf.deleted_at IS NULL) as subfolder_count,
+                          (SELECT COUNT(*) FROM documents d WHERE d.folder_id=f.id AND d.deleted_at IS NULL) as doc_count
+                          FROM folders f WHERE f.parent_folder_id=? AND f.deleted_at IS NULL ORDER BY name""",
+                       (st.session_state.current_folder_id,))
+        subfolders = cursor.fetchall()
+    if subfolders:
+        st.subheader("📂 Подпапки")
+        cols = st.columns(3)
+        for idx, subfolder in enumerate(subfolders):
+            sf_id = get_val(subfolder, 'id', 0)
+            sf_name = get_val(subfolder, 'name', 1)
+            sf_sub_count = get_val(subfolder, 'subfolder_count', 2)
+            sf_doc_count = get_val(subfolder, 'doc_count', 3)
+            with cols[idx % 3]:
+                st.markdown(f"""
+                <div style="background: white; border: 1px solid #e2e8f0; border-radius: 10px; padding: 16px; margin-bottom: 8px;">
+                    <div style="font-size: 16px; font-weight: 600;">📂 {sf_name}</div>
+                    <div style="font-size: 12px; color: #64748b; margin-top: 4px;">
+                        📁 {sf_sub_count} подпапок · 📄 {sf_doc_count} документов
+                    </div>
+                </div>
+                """, unsafe_allow_html=True)
+                open_col, move_col = st.columns(2)
+                with open_col:
+                    if st.button(f"Открыть", key=f"open_subfolder_{sf_id}", use_container_width=True):
+                        st.session_state.current_view = "folder"
+                        st.session_state.current_folder_id = sf_id
+                        st.session_state.search_query = ""
+                        st.session_state.selected_docs = set()
+                        st.session_state.doc_limit = PAGE_SIZE
                         st.rerun()
-                with col4:
-                    if st.button("❌ Навсегда", key=f"perm_del_d_{did}", type="primary"):
-                        with get_db() as conn:
-                            cursor = conn.cursor()
-                            cursor.execute("SELECT file_path FROM versions WHERE document_id=?", (did,))
-                            for v in cursor.fetchall():
-                                if os.path.exists(get_val(v, 'file_path', 0)):
-                                    try: os.remove(get_val(v, 'file_path', 0))
-                                    except: pass
-                            cursor.execute("DELETE FROM versions WHERE document_id=?", (did,))
-                            cursor.execute("DELETE FROM documents WHERE id=?", (did,))
-                            conn.commit()
-                        st.rerun()
-        else:
-            st.info("📄 Удалённых документов нет")
+                with move_col:
+                    if st.button(f"📦 Переместить", key=f"move_subfolder_{sf_id}", use_container_width=True):
+                        move_folder_dialog(sf_id, sf_name, project_id)
+    
+    st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
+    render_search_filters(project_id, st.session_state.current_folder_id)
+    st.markdown("##### 📄 Документы в этой папке")
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""SELECT d.id, d.name, d.status, d.description, d.tags, MAX(v.version_num) as version, MAX(v.uploaded_at) as updated, d.locked_by
+                          FROM documents d
+                          LEFT JOIN versions v ON d.id = v.document_id
+                          WHERE d.folder_id=? AND d.deleted_at IS NULL
+                          GROUP BY d.id""", (st.session_state.current_folder_id,))
+        docs = cursor.fetchall()
+    filtered_docs = filter_documents(docs, st.session_state.search_query, st.session_state.filter_status, st.session_state.sort_by)
+    
+    display_docs = filtered_docs[:st.session_state.doc_limit]
+    if display_docs:
+        st.caption(f"Показано {len(display_docs)} из {len(filtered_docs)}")
+        for doc in display_docs:
+            render_document_card(doc, proj_name, folder_name, show_checkbox=True)
+        if len(filtered_docs) > st.session_state.doc_limit:
+            remaining = len(filtered_docs) - st.session_state.doc_limit
+            if st.button(f"📄 Показать ещё ({remaining} осталось)", use_container_width=True):
+                st.session_state.doc_limit += PAGE_SIZE
+                st.rerun()
+        render_bulk_actions_panel(project_id, st.session_state.current_folder_id, proj_name, folder_name)
+    elif docs:
+        st.info("🔍 Нет документов по фильтрам")
+    else:
+        st.info("В этой папке пока нет документов")
+
+def render_trash_screen():
+    st.markdown("## 🗑️ Корзина")
+    st.caption(f"Удалённые элементы хранятся {TRASH_RETENTION_DAYS} дней, затем автоматически очищаются.")
+    st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
+    
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""SELECT d.id, d.name, d.deleted_at, d.project_id, p.name as project_name
+                          FROM documents d JOIN projects p ON d.project_id = p.id
+                          WHERE d.deleted_at IS NOT NULL ORDER BY d.deleted_at DESC""")
+        deleted_docs = cursor.fetchall()
+        cursor.execute("""SELECT f.id, f.name, f.deleted_at, p.name as project_name
+                          FROM folders f JOIN projects p ON f.project_id = p.id
+                          WHERE f.deleted_at IS NOT NULL ORDER BY f.deleted_at DESC""")
+        deleted_folders = cursor.fetchall()
+    
+    if deleted_folders:
+        st.subheader("📂 Удалённые папки")
+        for f in deleted_folders:
+            fid = get_val(f, 'id', 0)
+            fname = get_val(f, 'name', 1)
+            fdate = get_val(f, 'deleted_at', 2)
+            pname = get_val(f, 'project_name', 3)
+            col1, col2, col3, col4 = st.columns([3, 2, 1, 1])
+            with col1:
+                st.markdown(f"📂 **{fname}**")
+                st.caption(f"Проект: {pname} · Удалено: {format_date(fdate)}")
+            with col2:
+                days_left = TRASH_RETENTION_DAYS - (datetime.now() - datetime.fromisoformat(fdate)).days
+                st.caption(f"⏳ Осталось дней: {max(0, days_left)}")
+            with col3:
+                if st.button("♻️ Восстановить", key=f"restore_f_{fid}"):
+                    with get_db() as conn:
+                        cursor = conn.cursor()
+                        cursor.execute("UPDATE folders SET deleted_at=NULL WHERE id=?", (fid,))
+                        def restore_subfolders(parent_id):
+                            cursor.execute("SELECT id FROM folders WHERE parent_folder_id=? AND deleted_at IS NOT NULL", (parent_id,))
+                            for s in cursor.fetchall():
+                                sid = get_val(s, 'id', 0)
+                                cursor.execute("UPDATE folders SET deleted_at=NULL WHERE id=?", (sid,))
+                                restore_subfolders(sid)
+                        restore_subfolders(fid)
+                        cursor.execute("UPDATE documents SET deleted_at=NULL WHERE folder_id=?", (fid,))
+                        conn.commit()
+                    st.rerun()
+            with col4:
+                if st.button("❌ Удалить навсегда", key=f"perm_del_f_{fid}", type="primary"):
+                    with get_db() as conn:
+                        cursor = conn.cursor()
+                        def perm_delete_folder(fid):
+                            cursor.execute("SELECT id FROM folders WHERE parent_folder_id=?", (fid,))
+                            for s in cursor.fetchall():
+                                perm_delete_folder(get_val(s, 'id', 0))
+                            cursor.execute("SELECT id FROM documents WHERE folder_id=?", (fid,))
+                            for d in cursor.fetchall():
+                                did = get_val(d, 'id', 0)
+                                cursor.execute("SELECT file_path FROM versions WHERE document_id=?", (did,))
+                                for v in cursor.fetchall():
+                                    if os.path.exists(get_val(v, 'file_path', 0)):
+                                        try: os.remove(get_val(v, 'file_path', 0))
+                                        except: pass
+                                cursor.execute("DELETE FROM versions WHERE document_id=?", (did,))
+                            cursor.execute("DELETE FROM documents WHERE folder_id=?", (fid,))
+                            cursor.execute("DELETE FROM folders WHERE id=?", (fid,))
+                        perm_delete_folder(fid)
+                        conn.commit()
+                    st.rerun()
+    else:
+        st.info("📂 Удалённых папок нет")
+    
+    st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
+    
+    if deleted_docs:
+        st.subheader("📄 Удалённые документы")
+        for d in deleted_docs:
+            did = get_val(d, 'id', 0)
+            dname = get_val(d, 'name', 1)
+            ddate = get_val(d, 'deleted_at', 2)
+            pname = get_val(d, 'project_name', 3)
+            col1, col2, col3, col4 = st.columns([3, 2, 1, 1])
+            with col1:
+                st.markdown(f"{get_file_icon(dname)} **{dname}**")
+                st.caption(f"Проект: {pname} · Удалено: {format_date(ddate)}")
+            with col2:
+                days_left = TRASH_RETENTION_DAYS - (datetime.now() - datetime.fromisoformat(ddate)).days
+                st.caption(f"⏳ Осталось дней: {max(0, days_left)}")
+            with col3:
+                if st.button("♻️ Восстановить", key=f"restore_d_{did}"):
+                    with get_db() as conn:
+                        cursor = conn.cursor()
+                        cursor.execute("UPDATE documents SET deleted_at=NULL WHERE id=?", (did,))
+                        conn.commit()
+                    st.rerun()
+            with col4:
+                if st.button("❌ Навсегда", key=f"perm_del_d_{did}", type="primary"):
+                    with get_db() as conn:
+                        cursor = conn.cursor()
+                        cursor.execute("SELECT file_path FROM versions WHERE document_id=?", (did,))
+                        for v in cursor.fetchall():
+                            if os.path.exists(get_val(v, 'file_path', 0)):
+                                try: os.remove(get_val(v, 'file_path', 0))
+                                except: pass
+                        cursor.execute("DELETE FROM versions WHERE document_id=?", (did,))
+                        cursor.execute("DELETE FROM documents WHERE id=?", (did,))
+                        conn.commit()
+                    st.rerun()
+    else:
+        st.info("📄 Удалённых документов нет")
 
 def render_stats_screen():
     st.markdown("## 📊 Статистика")
@@ -1558,6 +2015,7 @@ def main():
     elif st.session_state.current_view == "recent":
         render_recent_screen()
 
+# ИСПРАВЛЕНО: добавлены подчеркивания и правильная структура
 if __name__ == "__main__":
     if not st.session_state.logged_in:
         login()
