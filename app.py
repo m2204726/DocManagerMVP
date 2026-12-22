@@ -38,13 +38,31 @@ DB_URL = os.getenv("DATABASE_URL")
 @contextmanager
 def get_db():
     if DB_URL and str(DB_URL).startswith("postgres"):
-        import psycopg2
-        conn = psycopg2.connect(DB_URL)
         try:
-            yield conn
-        finally:
-            conn.close()
+            import psycopg2
+            # Автоматически добавляем sslmode=require для облачных провайдеров, если его нет
+            if "sslmode" not in DB_URL:
+                separator = "&" if "?" in DB_URL else "?"
+                safe_url = f"{DB_URL}{separator}sslmode=require"
+            else:
+                safe_url = DB_URL
+                
+            conn = psycopg2.connect(safe_url)
+            try:
+                yield conn
+            finally:
+                conn.close()
+        except Exception as e:
+            st.error("❌ Ошибка подключения к базе данных PostgreSQL!")
+            st.exception(e) # Покажет точную причину (например, "password authentication failed")
+            st.info("💡 **Как это исправить:**\n"
+                    "1. Зайдите в **Settings -> Secrets** в Streamlit Cloud.\n"
+                    "2. Проверьте переменную `DATABASE_URL`. Убедитесь, что она заканчивается на `?sslmode=require`.\n"
+                    "3. Убедитесь, что в файле `requirements.txt` указана библиотека `psycopg2-binary`.\n"
+                    "4. Если у вас **нет** внешней базы данных, просто **удалите** `DATABASE_URL` из Secrets, и приложение переключится на SQLite.")
+            st.stop()
     else:
+        # Fallback на SQLite, если DATABASE_URL не задан
         db_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "local_db.sqlite")
         conn = sqlite3.connect(db_path)
         conn.row_factory = sqlite3.Row
@@ -52,7 +70,7 @@ def get_db():
             yield conn
         finally:
             conn.close()
-
+            
 def extract_text_from_file(file_path, ext):
     """Извлекает текст из файла для полнотекстового поиска"""
     try:
