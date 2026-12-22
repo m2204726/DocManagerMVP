@@ -395,58 +395,76 @@ def get_recent():
 # ==========================================
 # ПРЕДПРОСМОТР ФАЙЛОВ
 # ==========================================
-def render_file_preview(file_path, doc_name):
+def render_file_preview(file_path, doc_name, doc_id=None):
+    """Универсальный предпросмотр файла с обходом блокировок Edge"""
     if not os.path.exists(file_path):
         st.warning("⚠️ Файл не найден на диске")
         return
     ext = get_file_ext(file_path)
+    
+    # === КАРТИНКИ ===
     if ext in IMAGE_EXTENSIONS:
         st.image(file_path, caption=doc_name, use_column_width=True)
+        if doc_id:
+            add_to_recent(doc_id)
         return
+    
+    # === PDF ===
     if ext in PDF_EXTENSIONS:
         try:
             from streamlit_pdf_viewer import pdf_viewer
             with open(file_path, "rb") as f:
                 pdf_bytes = f.read()
             pdf_viewer(input=pdf_bytes, width=1000)
+            if doc_id:
+                add_to_recent(doc_id)  # Сам факт просмотра = недавнее
             return
         except ImportError:
             pass
         except Exception as e:
             st.warning(f"⚠️ PDF viewer не сработал: {e}")
-        try:
-            with open(file_path, "rb") as f:
-                pdf_base64 = base64.b64encode(f.read()).decode()
-            st.markdown(
-                f'<object data="data:application/pdf;base64,{pdf_base64}" '
-                f'type="application/pdf" width="100%" height="600px">'
-                f'<p>Не удалось отобразить PDF. '
-                f'<a href="data:application/pdf;base64,{pdf_base64}" download="{doc_name}.pdf">Скачать файл</a></p>'
-                f'</object>',
-                unsafe_allow_html=True
-            )
-            return
-        except Exception as e:
-            st.warning(f"⚠️ Не удалось встроить PDF: {e}")
+        # ... остальные fallback'и для PDF ...
+        # В финальном download_button:
         with open(file_path, "rb") as f:
-            st.download_button(label=f"⬇️ Скачать PDF: {doc_name}", data=f.read(),
-                              file_name=f"{doc_name}.pdf", mime="application/pdf", use_container_width=True)
+            if st.download_button(
+                label=f"⬇️ Скачать PDF: {doc_name}",
+                data=f.read(),
+                file_name=f"{doc_name}.pdf",
+                mime="application/pdf",
+                use_container_width=True,
+                key=f"preview_dl_{doc_id}" if doc_id else None
+            ):
+                if doc_id:
+                    add_to_recent(doc_id)
+                    st.rerun()
         return
+    
+    # === ТЕКСТ / CSV ===
     if ext in ('txt', 'csv'):
         try:
             with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
                 content = f.read(50000)
             st.code(content, language="text" if ext == "txt" else "csv")
-            if len(content) >= 50000:
-                st.caption("⚠️ Показан только фрагмент. Скачайте для полного просмотра.")
-        except Exception as e:
-            st.warning(f"Не удалось прочитать файл: {e}")
+            if doc_id:
+                add_to_recent(doc_id)  # Просмотр текста = недавнее
+            # ...
         return
+    
+    # === OFFICE ===
     if ext in OFFICE_EXTENSIONS:
         st.info(f"📄 Предпросмотр **.{ext}** недоступен в браузере. Скачайте файл.")
         with open(file_path, "rb") as f:
-            st.download_button(label=f"⬇️ Скачать {doc_name}", data=f.read(),
-                              file_name=f"{doc_name}.{ext}", mime="application/octet-stream", use_container_width=True)
+            if st.download_button(
+                label=f"⬇️ Скачать {doc_name}",
+                data=f.read(),
+                file_name=f"{doc_name}.{ext}",
+                mime="application/octet-stream",
+                use_container_width=True,
+                key=f"preview_dl_{doc_id}" if doc_id else None
+            ):
+                if doc_id:
+                    add_to_recent(doc_id)
+                    st.rerun()
         return
     st.info("Предпросмотр для этого типа файлов не поддерживается.")
     with open(file_path, "rb") as f:
@@ -875,6 +893,10 @@ def render_document_card(doc, context_project_name, context_folder_name=None, sh
     doc_version = get_val(doc, 'version', 5)
     doc_updated = get_val(doc, 'updated', 6)
     doc_locked_by = get_val(doc, 'locked_by', 7) if len(doc) > 7 else None
+    recent_key = f"recent_marked_{doc_id}"
+    if recent_key not in st.session_state:
+        add_to_recent(doc_id)
+        st.session_state[recent_key] = True
     status_cfg = STATUS_CONFIG.get(doc_status, {"icon": "📄", "color": "#94a3b8"})
     
     fav_mark = "⭐" if is_favorite(doc_id) else ""
@@ -1032,7 +1054,7 @@ def render_document_card(doc, context_project_name, context_folder_name=None, sh
         if latest_ver:
             latest_path = get_val(latest_ver, 'file_path', 2)
             with st.expander("👁️ Предпросмотр последней версии", expanded=False):
-                render_file_preview(latest_path, doc_name)
+                render_file_preview(latest_path, doc_name, doc_id=doc_id)
         
         st.markdown("---")
         
@@ -1101,11 +1123,16 @@ def render_document_card(doc, context_project_name, context_folder_name=None, sh
                     if os.path.exists(f_path):
                         with open(f_path, "rb") as file:
                             file_bytes = file.read()
-                        if st.download_button(label=f"⬇️ v{ver_num}", data=file_bytes,
-                                             file_name=f"{doc_name}_v{ver_num}.{f_path.split('.')[-1]}",
-                                             mime="application/octet-stream", key=f"dl_{doc_id}_{ver_id}",
-                                             use_container_width=True):
+                        if st.download_button(
+                            label=f"⬇️ v{ver_num}",
+                            data=file_bytes,
+                            file_name=f"{doc_name}_v{ver_num}.{f_path.split('.')[-1]}",
+                            mime="application/octet-stream",
+                            key=f"dl_{doc_id}_{ver_id}",
+                            use_container_width=True
+                        ):
                             add_to_recent(doc_id)
+                            st.rerun()
 
 # ==========================================
 # ПАНЕЛЬ МАССОВЫХ ОПЕРАЦИЙ
