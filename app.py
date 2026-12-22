@@ -422,10 +422,10 @@ def get_favorites():
 def get_recent():
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("""SELECT d.id, d.name, d.status, d.description, d.tags, 
+        cursor.execute("""SELECT 'doc' as item_type, d.id as item_id, d.name, d.status, d.description, d.tags, 
                                  MAX(v.version_num) as version, MAX(v.uploaded_at) as updated, 
                                  d.locked_by, d.project_id, p.name as project_name,
-                                 d.folder_id, ur.accessed_at
+                                 d.folder_id, ur.accessed_at as favorited_at
                           FROM user_recent ur
                           JOIN documents d ON ur.document_id = d.id
                           JOIN projects p ON d.project_id = p.id
