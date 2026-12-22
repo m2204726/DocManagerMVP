@@ -396,7 +396,8 @@ def get_favorites():
         query = """
             SELECT 'doc' as item_type, d.id as item_id, d.name, d.status, d.description, d.tags, 
                    MAX(v.version_num) as version, MAX(v.uploaded_at) as updated, 
-                   d.locked_by, d.project_id, p.name as project_name, d.folder_id, uf.created_at as favorited_at
+                   d.locked_by, d.project_id, p.name as project_name, d.folder_id, uf.created_at as favorited_at,
+                   p.color as project_color
             FROM user_favorites uf
             JOIN documents d ON uf.item_id = d.id
             JOIN projects p ON d.project_id = p.id
@@ -408,15 +409,26 @@ def get_favorites():
             
             SELECT 'folder' as item_type, f.id as item_id, f.name, NULL as status, NULL as description, NULL as tags,
                    NULL as version, f.created_at as updated, NULL as locked_by, f.project_id, p.name as project_name, 
-                   f.parent_folder_id as parent_folder_id, uf.created_at as favorited_at
+                   f.parent_folder_id as folder_id, uf.created_at as favorited_at,
+                   p.color as project_color
             FROM user_favorites uf
             JOIN folders f ON uf.item_id = f.id
             JOIN projects p ON f.project_id = p.id
             WHERE uf.username=? AND uf.item_type='folder' AND f.deleted_at IS NULL
             
+            UNION ALL
+            
+            SELECT 'project' as item_type, p.id as item_id, p.name, NULL as status, NULL as description, NULL as tags,
+                   NULL as version, p.created_at as updated, NULL as locked_by, p.id as project_id, p.name as project_name,
+                   NULL as folder_id, uf.created_at as favorited_at,
+                   p.color as project_color
+            FROM user_favorites uf
+            JOIN projects p ON uf.item_id = p.id
+            WHERE uf.username=? AND uf.item_type='project'
+            
             ORDER BY favorited_at DESC
         """
-        cursor.execute(query, (st.session_state.username, st.session_state.username))
+        cursor.execute(query, (st.session_state.username, st.session_state.username, st.session_state.username))
         return cursor.fetchall()
 
 def get_recent():
