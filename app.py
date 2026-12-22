@@ -1410,7 +1410,7 @@ def render_upload_section(project_id, folder_id, project_name, folder_name=None)
         render_upload_form(project_id, folder_id, project_name, folder_name)
 
 # ==========================================
-# ЭКРАНЫ
+# ЭКРАН: ГЛАВНАЯ
 # ==========================================
 def render_main_screen():
     st.markdown("## 📁 Хранилище документов")
@@ -1464,13 +1464,13 @@ def render_main_screen():
                     st.rerun()
             st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
         
-                # Избранные документы и недавние — в две колонки
+        # Избранные документы и недавние — в две колонки (ОДИН РАЗ)
         quick_col1, quick_col2 = st.columns(2)
         with quick_col1:
             if fav_docs:
                 st.markdown("### ⭐ Избранные документы")
                 for doc in fav_docs[:5]:
-                    render_compact_doc_card(doc, prefix="main_fav_")  # <-- ДОБАВЛЕН ПРЕФИКС
+                    render_compact_doc_card(doc, prefix="main_fav_")
                 if len(fav_docs) > 5:
                     if st.button(f"Показать все ({len(fav_docs)})", key="show_all_fav", use_container_width=True):
                         st.session_state.current_view = "favorites"
@@ -1479,33 +1479,7 @@ def render_main_screen():
             if recent_docs:
                 st.markdown("### 🕒 Недавние документы")
                 for doc in recent_docs[:5]:
-                    render_compact_doc_card(doc, prefix="main_recent_")  # <-- ДОБАВЛЕН ПРЕФИКС
-                if len(recent_docs) > 5:
-                    if st.button(f"Показать все ({len(recent_docs)})", key="show_all_recent", use_container_width=True):
-                        st.session_state.current_view = "recent"
-                        st.rerun()
-        st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
-    
-    # Фильтруем только документы для блока "Недавние"
-    recent_docs_list = [item for item in fav_items if get_val(item, 'item_type', 0) == 'doc'] if False else get_recent()
-    
-    if fav_items or recent_docs:
-        quick_col1, quick_col2 = st.columns(2)
-        with quick_col1:
-            fav_docs = [item for item in fav_items if get_val(item, 'item_type', 0) == 'doc']
-            if fav_docs:
-                st.markdown("### ⭐ Избранные документы")
-                for doc in fav_docs[:5]:
-                    render_compact_doc_card(doc)
-                if len(fav_docs) > 5:
-                    if st.button(f"Показать все ({len(fav_docs)})", key="show_all_fav", use_container_width=True):
-                        st.session_state.current_view = "favorites"
-                        st.rerun()
-        with quick_col2:
-            if recent_docs:
-                st.markdown("### 🕒 Недавние документы")
-                for doc in recent_docs[:5]:
-                    render_compact_doc_card(doc)
+                    render_compact_doc_card(doc, prefix="main_recent_")
                 if len(recent_docs) > 5:
                     if st.button(f"Показать все ({len(recent_docs)})", key="show_all_recent", use_container_width=True):
                         st.session_state.current_view = "recent"
